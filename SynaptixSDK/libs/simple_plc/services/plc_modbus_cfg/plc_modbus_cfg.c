@@ -22,7 +22,10 @@
 #include "plc_zigbee.h"     /* Zigbee port block 0x1700..0x173F (SPLC_ZIGBEE_ENABLE=1 only) */
 #endif
 #if SPLC_MQTT_SUB_ENABLE
-#include "plc_mqtt_sub.h"    /* MQTT Subscribe blocks 0x0D80..0x0DFF (SPLC_MQTT_SUB_ENABLE=1 only) */
+#include "plc_mqtt_sub.h"    /* MQTT Subscribe blocks 0x0D80..0x0DFF + phase-2 blocks 2..7 0x1980..0x1AFF (SPLC_MQTT_SUB_ENABLE=1 only) */
+#endif
+#if SPLC_PULSE_ENABLE
+#include "plc_pulse.h"      /* PULSE_OUT configuration 0x1200..0x12FF, storage only (SPLC_PULSE_ENABLE=1 only) */
 #endif
 #include "sx_time.h"
 #include "splc_log.h"
@@ -38,6 +41,13 @@ static const char *TAG = "PLC_MODBUS_CFG";
 #define ZB_DISCARD_DRAFT() plc_zigbee_discard_draft()
 #else
 #define ZB_DISCARD_DRAFT() ((void)0)
+#endif
+
+/* Same for the PULSE draft (phase 2). */
+#if SPLC_PULSE_ENABLE
+#define PULSE_DISCARD_DRAFT() plc_pulse_discard_draft()
+#else
+#define PULSE_DISCARD_DRAFT() ((void)0)
 #endif
 
 /*
@@ -1170,6 +1180,7 @@ static void write_commit_command(uint16_t value)
         plc_mqtt_sub_discard_draft();
 #endif
         ZB_DISCARD_DRAFT();
+        PULSE_DISCARD_DRAFT();
         return;
     }
 
@@ -1226,6 +1237,7 @@ static void write_commit_command(uint16_t value)
             plc_mqtt_sub_discard_draft();
 #endif
             ZB_DISCARD_DRAFT();
+            PULSE_DISCARD_DRAFT();
             return;
         }
     }
@@ -1255,6 +1267,7 @@ static void write_commit_command(uint16_t value)
         plc_mqtt_sub_discard_draft();
 #endif
         ZB_DISCARD_DRAFT();
+        PULSE_DISCARD_DRAFT();
         return;
     }
 #endif
@@ -1284,6 +1297,7 @@ static void write_commit_command(uint16_t value)
         plc_mqtt_sub_discard_draft();
 #endif
         ZB_DISCARD_DRAFT();
+        PULSE_DISCARD_DRAFT();
         return;
     }
 #endif
@@ -1312,6 +1326,7 @@ static void write_commit_command(uint16_t value)
         plc_mqtt_sub_discard_draft();
 #endif
         ZB_DISCARD_DRAFT();
+        PULSE_DISCARD_DRAFT();
         return;
     }
 #endif
@@ -1337,6 +1352,7 @@ static void write_commit_command(uint16_t value)
         plc_mqtt_sub_discard_draft();
 #endif
         ZB_DISCARD_DRAFT();
+        PULSE_DISCARD_DRAFT();
         return;
     }
 #endif
@@ -1361,6 +1377,7 @@ static void write_commit_command(uint16_t value)
 #endif
         plc_mqtt_sub_discard_draft();
         ZB_DISCARD_DRAFT();
+        PULSE_DISCARD_DRAFT();
         return;
     }
 #endif
@@ -1390,6 +1407,36 @@ static void write_commit_command(uint16_t value)
         plc_mqtt_sub_discard_draft();
 #endif
         ZB_DISCARD_DRAFT();
+        PULSE_DISCARD_DRAFT();
+        return;
+    }
+#endif
+
+#if SPLC_PULSE_ENABLE
+    /* PULSE draft (phase 2, plc_pulse.h): checked as a whole BEFORE anything is applied, like the
+     * others. Error 2. */
+    if (!plc_pulse_validate_draft()) {
+        log_warn(TAG, "commit rejected: PULSE draft failed validation");
+        s_config_status     = CONFIG_STATUS_ERROR;
+        s_config_error_code = SPLC_ERROR_INVALID_PARAMETER;
+        plc_fb_discard_draft();
+#if SPLC_MQTT_ENABLE
+        plc_mqtt_discard_draft();
+#endif
+#if SPLC_REAL_ENABLE
+        plc_tagtype_discard_draft();
+#endif
+#if SPLC_MBM_ENABLE
+        plc_mbm_discard_draft();
+#if SPLC_MBW_ENABLE
+        plc_mbw_discard_draft();
+#endif
+#endif
+#if SPLC_MQTT_SUB_ENABLE
+        plc_mqtt_sub_discard_draft();
+#endif
+        ZB_DISCARD_DRAFT();
+        PULSE_DISCARD_DRAFT();
         return;
     }
 #endif
@@ -1418,6 +1465,7 @@ static void write_commit_command(uint16_t value)
         plc_mqtt_sub_discard_draft();
 #endif
         ZB_DISCARD_DRAFT();
+        PULSE_DISCARD_DRAFT();
         return;
     }
 
@@ -1453,6 +1501,11 @@ static void write_commit_command(uint16_t value)
     /* Like MQTT: blocks the Host wrote take their draft, the others keep running.
      * Before the Flash save so one record carries it all. */
     plc_mqtt_sub_commit_draft();
+#endif
+#if SPLC_PULSE_ENABLE
+    /* Like MQTT: blocks the Host wrote take their draft, the others keep running.
+     * Before the Flash save so one record carries it all. */
+    plc_pulse_commit_draft();
 #endif
 #if SPLC_ZIGBEE_ENABLE
     /* Like MQTT: a block the Host wrote takes its draft, otherwise the running one stays
@@ -1574,6 +1627,7 @@ static const modbus_block_t s_blocks[] = {
     { 0x0B00, 0x0B7F, true,  plc_fb_read,                 NULL },   /* FC16 writes handled in cb_write_multiple_registers (needs distinct exceptions) */
 #if SPLC_MQTT_ENABLE
     { 0x0C00, 0x0D7F, true,  plc_mqtt_telemetry_read,     NULL },   /* FC16 writes handled in cb_write_multiple_registers */
+    { 0x1800, 0x197F, true,  plc_mqtt_telemetry_ext_read, NULL },   /* telemetry blocks 4..7 (phase 2); FC16 writes handled in cb_write_multiple_registers */
     { 0x0E00, 0x0E5F, true,  plc_mqtt_broker_read,        NULL },   /* 0x0E54..0x0E5F read-only status; FC16 writes handled in cb_write_multiple_registers */
     { 0x0E60, 0x0E7F, true,  plc_mqtt_will_read,          NULL },   /* Last Will (MQTT-004); RUNNING config; FC16/FC06 writes go to the draft in cb_write_multiple_registers */
 #endif
@@ -1582,6 +1636,7 @@ static const modbus_block_t s_blocks[] = {
 #endif
 #if SPLC_MQTT_SUB_ENABLE
     { 0x0D80, 0x0DFF, true,  plc_mqtt_sub_read,           NULL },   /* RUNNING blocks; FC16 writes handled in cb_write_multiple_registers (go to the draft) */
+    { 0x1980, 0x1AFF, true,  plc_mqtt_sub_ext_read,       NULL },   /* subscribe blocks 2..7 (phase 2); FC16 writes handled in cb_write_multiple_registers */
 #endif
 #if SPLC_MBM_ENABLE
         { 0x1000, 0x10FF, true,  plc_mbm_read,                NULL },   /* FC16 writes handled in cb_write_multiple_registers (go to the draft) */
@@ -1589,6 +1644,9 @@ static const modbus_block_t s_blocks[] = {
     { 0x1100, 0x11FF, true,  plc_mbw_read,                NULL },   /* MB_WRITE; FC16 writes handled in cb_write_multiple_registers (go to the draft) */
 #endif
     { 0x1400, 0x143F, true,  plc_mbm_ports_read,          NULL },   /* RS-485 port table (MBM-003); FC16 writes handled in cb_write_multiple_registers */
+#endif
+#if SPLC_PULSE_ENABLE
+    { 0x1200, 0x12FF, true,  plc_pulse_read,              NULL },   /* PULSE_OUT config, 8 x 16 regs at 0x1200..0x127F, 0x1280..0x12FF read as 0; FC16 writes handled in cb_write_multiple_registers (go to the draft) */
 #endif
 #if SPLC_WIFI_ENABLE
     { 0x1300, 0x13FF, true,  plc_wifi_read,               NULL },   /* Wi-Fi (WIFI-004); FC16/FC06 writes handled in cb_write_multiple_registers */
@@ -1608,6 +1666,20 @@ static const modbus_block_t s_blocks[] = {
 };
 
 #define NUM_BLOCKS (sizeof(s_blocks) / sizeof(s_blocks[0]))
+
+/* The literal end addresses of the phase-2 table entries above must match the module constants. */
+#if SPLC_MQTT_ENABLE
+_Static_assert(0x1800U + PLC_MQTT_TELEMETRY_EXT_REGS - 1U == 0x197FU, "telemetry extension window = 0x1800..0x197F");
+_Static_assert(PLC_MQTT_TELEMETRY_EXT_BASE == 0x1800U, "telemetry extension base");
+#endif
+#if SPLC_MQTT_SUB_ENABLE
+_Static_assert(PLC_MQTT_SUB_EXT_BASE == 0x1980U, "subscribe extension base");
+_Static_assert(PLC_MQTT_SUB_EXT_BASE + PLC_MQTT_SUB_EXT_REGS - 1U == 0x1AFFU, "subscribe extension window = 0x1980..0x1AFF");
+#endif
+#if SPLC_PULSE_ENABLE
+_Static_assert(PLC_PULSE_BASE == 0x1200U, "PULSE base");
+_Static_assert(PLC_PULSE_BASE + PLC_PULSE_WINDOW_REGS - 1U == 0x12FFU, "PULSE window = 0x1200..0x12FF");
+#endif
 
 static const modbus_block_t *find_block(uint16_t address)
 {
@@ -1769,6 +1841,13 @@ static nmbs_error cb_write_multiple_registers(uint16_t address, uint16_t quantit
         return (plc_mqtt_telemetry_write((uint16_t)(address - PLC_MQTT_TELEMETRY_BASE), quantity, registers)
                 == PLC_MQTT_WRITE_OK) ? NMBS_ERROR_NONE : NMBS_EXCEPTION_ILLEGAL_DATA_ADDRESS;
     }
+    /* Telemetry blocks 4..7 (phase 2), 0x1800..0x197F: same draft / COMMIT path. A separate window with
+     * its own call, so a write that runs past 0x0D7F is still rejected by the legacy call above. */
+    if (address >= PLC_MQTT_TELEMETRY_EXT_BASE &&
+        address < PLC_MQTT_TELEMETRY_EXT_BASE + PLC_MQTT_TELEMETRY_EXT_REGS) {
+        return (plc_mqtt_telemetry_ext_write((uint16_t)(address - PLC_MQTT_TELEMETRY_EXT_BASE), quantity, registers)
+                == PLC_MQTT_WRITE_OK) ? NMBS_ERROR_NONE : NMBS_EXCEPTION_ILLEGAL_DATA_ADDRESS;
+    }
     if (address >= PLC_MQTT_BROKER_BASE &&
         address < PLC_MQTT_BROKER_BASE + PLC_MQTT_BROKER_REGS) {
         return (plc_mqtt_broker_write((uint16_t)(address - PLC_MQTT_BROKER_BASE), quantity, registers)
@@ -1838,6 +1917,23 @@ static nmbs_error cb_write_multiple_registers(uint16_t address, uint16_t quantit
     if (address >= PLC_MQTT_SUB_BASE && address < PLC_MQTT_SUB_BASE + PLC_MQTT_SUB_REGS) {
         return (plc_mqtt_sub_write((uint16_t)(address - PLC_MQTT_SUB_BASE), quantity, registers)
                 == PLC_MQTT_SUB_WRITE_OK) ? NMBS_ERROR_NONE : NMBS_EXCEPTION_ILLEGAL_DATA_ADDRESS;
+    }
+    /* Subscribe blocks 2..7 (phase 2), 0x1980..0x1AFF: same draft / COMMIT path, own call. */
+    if (address >= PLC_MQTT_SUB_EXT_BASE && address < PLC_MQTT_SUB_EXT_BASE + PLC_MQTT_SUB_EXT_REGS) {
+        return (plc_mqtt_sub_ext_write((uint16_t)(address - PLC_MQTT_SUB_EXT_BASE), quantity, registers)
+                == PLC_MQTT_SUB_WRITE_OK) ? NMBS_ERROR_NONE : NMBS_EXCEPTION_ILLEGAL_DATA_ADDRESS;
+    }
+#endif
+
+#if SPLC_PULSE_ENABLE
+    /*
+     * PULSE_OUT config (plc_pulse.h): writes go to the draft and are checked at COMMIT, so a write
+     * inside 0x1200..0x127F always ACKs; a request that reaches 0x1280 or beyond (the documented
+     * window 0x1200..0x12FF holds no block above 0x127F) is rejected (0x02).
+     */
+    if (address >= PLC_PULSE_BASE && address < PLC_PULSE_BASE + PLC_PULSE_WINDOW_REGS) {
+        return (plc_pulse_write((uint16_t)(address - PLC_PULSE_BASE), quantity, registers)
+                == PLC_PULSE_WRITE_OK) ? NMBS_ERROR_NONE : NMBS_EXCEPTION_ILLEGAL_DATA_ADDRESS;
     }
 #endif
 

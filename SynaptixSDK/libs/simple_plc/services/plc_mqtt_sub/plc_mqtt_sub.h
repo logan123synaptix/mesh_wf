@@ -11,7 +11,9 @@
  *   - subscribes the topics this library asks for (splc_mqtt_sub_get()),
  *   - hands every received message to splc_mqtt_input().
  *
- * Wire (FC03 / FC06 / FC16, 2 blocks x 64 registers = 128 registers at 0x0D80):
+ * Wire (FC03 / FC06 / FC16, 2 blocks x 64 registers = 128 registers at 0x0D80;
+ * phase 2 adds blocks 2..7, 6 x 64 = 384 registers in their own window 0x1980..0x1AFF,
+ * same layout, reached through plc_mqtt_sub_ext_*() below):
  *   +0 flags      bit 0 enabled, bits 1..2 QoS, bit 3 FIFO (else latest only),
  *                 bit 4 ignore retained, bits 5..6 fail-safe action
  *                 (0 keep, 1 reset to 0, 2 default value)
@@ -33,8 +35,10 @@
  *     plc_mqtt_sub_validate_draft() : false = reject the COMMIT, nothing changed
  *     plc_mqtt_sub_commit_draft()   : the drafted blocks become the running blocks
  *     plc_mqtt_sub_discard_draft()  : drop the draft
- * A Deploy that does not write a block keeps it running. The 2 blocks are saved
- * in the Flash Rule Table record (flag bit 10, SPLC_RULE_FLASH_SUB_FLAG).
+ * A Deploy that does not write a block keeps it running. The 2 legacy blocks are
+ * saved in the Flash Rule Table record (flag bit 10, SPLC_RULE_FLASH_SUB_FLAG);
+ * blocks 2..7 go to the optional extension section of the record (phase 2, see
+ * plc_rule_flash.c). All 8 blocks share ONE draft / validate / commit cycle.
  *
  * Payload (key of a pin):
  *   ""  or "raw"  the whole payload is the value ("50", "12.5", "true", "ON")
@@ -94,11 +98,21 @@
 extern "C" {
 #endif
 
+/* Phase 2: 8 blocks in total. Blocks 0..1 ("legacy") stay at 0x0D80 and keep the 256-byte Flash
+ * section; blocks 2..7 ("extension") have their own Modbus window and Flash section. */
 #define PLC_MQTT_SUB_BASE          0x0D80U
-#define PLC_MQTT_SUB_BLOCKS        2U
+#define PLC_MQTT_SUB_LEGACY_BLOCKS 2U
+#define PLC_MQTT_SUB_BLOCKS        8U       /* TOTAL: legacy + extension */
 #define PLC_MQTT_SUB_BLOCK_REGS    64U
-#define PLC_MQTT_SUB_REGS          (PLC_MQTT_SUB_BLOCKS * PLC_MQTT_SUB_BLOCK_REGS)   /* 128 */
-#define PLC_MQTT_SUB_FLASH_SIZE    (PLC_MQTT_SUB_REGS * 2U)                          /* 256 */
+/* Legacy window 0x0D80..0x0DFF: plc_mqtt_sub_read/_write reach ONLY these 128 registers, so a
+ * request that runs past 0x0DFF is still BAD_ADDRESS (it must not slip into block 2). */
+#define PLC_MQTT_SUB_REGS          (PLC_MQTT_SUB_LEGACY_BLOCKS * PLC_MQTT_SUB_BLOCK_REGS)   /* 128 */
+#define PLC_MQTT_SUB_FLASH_SIZE    (PLC_MQTT_SUB_REGS * 2U)                                 /* 256, unchanged */
+/* Extension window 0x1980..0x1AFF: blocks 2..7. */
+#define PLC_MQTT_SUB_EXT_BASE        0x1980U
+#define PLC_MQTT_SUB_EXT_BLOCKS      (PLC_MQTT_SUB_BLOCKS - PLC_MQTT_SUB_LEGACY_BLOCKS)     /* 6 */
+#define PLC_MQTT_SUB_EXT_REGS        (PLC_MQTT_SUB_EXT_BLOCKS * PLC_MQTT_SUB_BLOCK_REGS)    /* 384 */
+#define PLC_MQTT_SUB_EXT_FLASH_SIZE  (PLC_MQTT_SUB_EXT_REGS * 2U)                           /* 768 */
 #define PLC_MQTT_SUB_MAX_PINS      4U
 #define PLC_MQTT_SUB_PAYLOAD_MAX   128U     /* bytes; a longer message is dropped */
 #define PLC_MQTT_SUB_TOPIC_MAX     32U      /* characters, without the NUL */
@@ -126,12 +140,19 @@ void plc_mqtt_sub_read(uint16_t offset, uint16_t quantity, uint16_t *registers_o
 plc_mqtt_sub_write_result_t plc_mqtt_sub_write(uint16_t offset, uint16_t quantity,
                                                const uint16_t *registers);
 
-bool plc_mqtt_sub_validate_draft(void);   /* true also when nothing was written */
+/* Same two calls for the EXTENSION window (blocks 2..7), offset 0..383 = 0x1980..0x1AFF. Same rules:
+ * FC03 returns the RUNNING blocks, FC16 goes to the draft, content is checked at COMMIT, a request
+ * that runs past 0x1AFF is BAD_ADDRESS and changes nothing. */
+void plc_mqtt_sub_ext_read(uint16_t offset, uint16_t quantity, uint16_t *registers_out);
+plc_mqtt_sub_write_result_t plc_mqtt_sub_ext_write(uint16_t offset, uint16_t quantity,
+                                                   const uint16_t *registers);
+
+bool plc_mqtt_sub_validate_draft(void);   /* true also when nothing was written (all 8 blocks) */
 void plc_mqtt_sub_commit_draft(void);     /* call only after validate returned true */
 void plc_mqtt_sub_discard_draft(void);
 
-/* Flash image: PLC_MQTT_SUB_FLASH_SIZE bytes = the 128 RUNNING registers,
- * big-endian. */
+/* Flash image: PLC_MQTT_SUB_FLASH_SIZE bytes = the 128 RUNNING registers of the LEGACY blocks 0..1,
+ * big-endian. It did not change in phase 2. */
 void plc_mqtt_sub_export(uint8_t *out);
 
 /* Load an image written by plc_mqtt_sub_export(). The whole image is checked with
@@ -139,7 +160,21 @@ void plc_mqtt_sub_export(uint8_t *out);
  * boot and to roll back a failed CLEAR_RULES. Drops any draft and the queues. */
 bool plc_mqtt_sub_import(const uint8_t *in);
 
-/* CLEAR_RULES / FACTORY_RESET: every block disabled, draft and queues dropped. */
+/* Extension blocks 2..7 (phase 2), PLC_MQTT_SUB_EXT_FLASH_SIZE bytes, big-endian: a SEPARATE section of
+ * the optional extension part of the record. plc_mqtt_sub_import() never touches blocks 2..7.
+ *   plc_mqtt_sub_ext_export()      RUNNING blocks 2..7.
+ *   plc_mqtt_sub_ext_import()      every block is checked with the COMMIT rules; any failure applies
+ *                                  NOTHING and returns false. Drops any draft and the queues.
+ *   plc_mqtt_sub_ext_is_default()  true when every register of blocks 2..7 is 0 ("empty"); a block that
+ *                                  was configured and then disabled still has content: NOT empty.
+ *   plc_mqtt_sub_ext_clear()       blocks 2..7 back to all-zero (record without extension, or rollback
+ *                                  of a failed CLEAR_RULES). Does not touch the draft. */
+void plc_mqtt_sub_ext_export(uint8_t *out);
+bool plc_mqtt_sub_ext_import(const uint8_t *in);
+bool plc_mqtt_sub_ext_is_default(void);
+void plc_mqtt_sub_ext_clear(void);
+
+/* CLEAR_RULES / FACTORY_RESET: every block (0..7) disabled, draft and queues dropped. */
 void plc_mqtt_sub_clear_all(void);
 
 /* One scan step: apply the queued message of every active block, then run the
@@ -150,7 +185,7 @@ void plc_mqtt_sub_scan(uint32_t now_ms);
 /* ---- host side -------------------------------------------------------- */
 
 /* The topic filter and QoS the host must subscribe for block `block`
- * (0..PLC_MQTT_SUB_BLOCKS-1). Returns false when the block is disabled (nothing
+ * (0..PLC_MQTT_SUB_BLOCKS-1 = 0..7 since phase 2: the host must loop over ALL of them). Returns false when the block is disabled (nothing
  * to subscribe); topic_out needs PLC_MQTT_SUB_TOPIC_MAX + 1 bytes. Any pointer
  * may be NULL. */
 bool splc_mqtt_sub_get(uint8_t block, char *topic_out, uint8_t *qos_out);

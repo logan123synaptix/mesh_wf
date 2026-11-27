@@ -26,6 +26,7 @@ set(SPLC_SERVICES_SRC
     ${CMAKE_CURRENT_SOURCE_DIR}/plc_wifi/plc_wifi.c
     ${CMAKE_CURRENT_SOURCE_DIR}/plc_mqtt_tls/plc_mqtt_tls.c
     ${CMAKE_CURRENT_SOURCE_DIR}/plc_zigbee/plc_zigbee.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/plc_pulse/plc_pulse.c
     ${CMAKE_CURRENT_SOURCE_DIR}/plc_indicator/plc_indicator.c
     ${CMAKE_CURRENT_SOURCE_DIR}/plc_rule_flash/plc_rule_flash.c
     ${CMAKE_CURRENT_SOURCE_DIR}/plc_wdt/plc_wdt.c
@@ -54,6 +55,7 @@ target_include_directories(splc_services PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/plc_wifi
     ${CMAKE_CURRENT_SOURCE_DIR}/plc_mqtt_tls
     ${CMAKE_CURRENT_SOURCE_DIR}/plc_zigbee
+    ${CMAKE_CURRENT_SOURCE_DIR}/plc_pulse
     ${CMAKE_CURRENT_SOURCE_DIR}/plc_indicator
     ${CMAKE_CURRENT_SOURCE_DIR}/plc_rule_flash
     ${CMAKE_CURRENT_SOURCE_DIR}/plc_wdt

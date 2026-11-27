@@ -9,8 +9,14 @@
  * loss. Implements the periodic-snapshot EEPROM-emulation scheme from
  * docs/SimplePLC_RuleStruct_MCU_Spec_v0.1.md section 7, with the record
  * layout's per-record tag count updated for v1.9's 32-slot VREG_RETAIN
- * range (see app/splc_flash_define.h, which already fixes every size/
+ * range (see splc_flash_define.h, which already fixes every size/
  * address constant this file needs).
+ *
+ * STORAGE FORMAT v1 (NOT built, NOT run on a board yet): only the FIRST of the
+ * 3 reserved retain sectors is written, as an append-only log of 144-byte pages
+ * (one full snapshot of the 32 tags per page, see plc_retain.c). The old
+ * format (208-byte records, 3-sector ring) is read once at boot and migrated.
+ * The public API below is unchanged from the old format.
  *
  * ONLY for TAG_VREG_RETAIN tags -- NOT shared with the Rule Table, which
  * has its own separate two-sector (A/B) Flash region and its own load
@@ -46,11 +52,16 @@ extern "C" {
 #include "splc_opt.h"
 
 /*
- * Scans the entire retain Flash region (app/splc_flash_define.h's
- * SPLC_FLASH_RETAIN_BASE_ADDR .. +SPLC_FLASH_RETAIN_TOTAL_SIZE) for the
- * record with the highest seq_num and a valid CRC-16/MODBUS, and loads
- * its {tag_index, value} entries into g_tag_value[] via tag_write() for
- * every TAG_VREG_RETAIN tag it finds.
+ * Scans the retain sector (splc_flash_define.h's SPLC_FLASH_RETAIN_BASE_ADDR)
+ * for the page with the highest seq_num and a valid CRC-16/MODBUS, and loads
+ * its values into the retain tags via tag_write(): value i goes to the i-th
+ * TAG_VREG_RETAIN tag (position based, no tag_index stored).
+ *
+ * No valid page but a valid OLD-format record in the 3-sector region: it is
+ * loaded and MIGRATED to the new format (copy to sector 1 if needed, erase
+ * sector 0, write page 0, read back, then erase the stale old sectors). If
+ * the migration fails, retain writes (including the PVD one) stay disabled
+ * and retain_snapshot_write() / retain_service() retry it.
  *
  * No record found with a valid CRC (e.g. first boot, blank Flash): every
  * TAG_VREG_RETAIN tag is left at its power-on-reset value (0), per
@@ -79,25 +90,28 @@ void retain_store_restore(void);
 void retain_service(void);
 
 /*
- * Writes one new retain record capturing the current value of every
+ * Writes one new retain page capturing the current value of every
  * TAG_VREG_RETAIN tag, unconditionally (used by CMD_COMMIT_RETAIN and the
  * clear commands, which must always write). MAIN LOOP ONLY: it may erase
  * a sector and takes as long as the Flash needs. The power-loss path is
  * retain_emergency_snapshot() below, not this function.
  *
- * Returns true only if the record was read back from Flash with a valid
+ * Returns true only if the page was read back from Flash with a valid
  * CRC and the expected seq_num (Wire Contract section 7 step 3: commit is
- * verified). false = write position unknown, or the read-back check
- * failed; the slot is still consumed (a partly programmed slot cannot be
- * reused), and the previous record stays the newest valid one, so a failed
- * write never loses data already saved. retain_service() ignores the
+ * verified). false = write position unknown (e.g. migration pending), or the
+ * read-back check failed; the page is still consumed (a partly programmed
+ * page cannot be reused), and the previous page stays the newest valid one,
+ * so a failed write never loses data already saved. retain_service() ignores the
  * result; CMD_COMMIT_RETAIN (plc_modbus_cfg.c) uses it.
  *
  * Uses a monotonically increasing seq_num so retain_store_restore() can
- * always identify the most recent record. When a write fills the active
- * sector, the NEXT sector in the ring is erased immediately (pre-erase),
- * so the following write -- possibly the PVD one -- never has to erase.
- * A slot that is not blank (earlier interrupted write) is skipped.
+ * always identify the most recent page. The main loop uses pages 0..53 of the
+ * sector; when none is left it COMPACTS: erases the sector and writes the
+ * current values to page 0 (about once per 54 saves). There is no pre-erase of
+ * another sector any more. Pages 54..55 are kept for the PVD write. A page that
+ * is not blank (earlier interrupted write) is skipped. Known limit: a power
+ * loss between the start of that erase and the end of the page-0 write loses
+ * the stored values.
  */
 bool retain_snapshot_write(void);
 
@@ -107,15 +121,17 @@ bool retain_snapshot_write(void);
  * does, when PLC_PVD_EMERGENCY_SAVE_ENABLE is 1). Runs in INTERRUPT
  * context, so it:
  *   - never logs and never erases (programs with sx_flash_write_quiet());
+ *   - may use the 2 reserve pages (54, 55) that the main loop never uses;
  *   - does nothing while the main loop is inside a Flash operation
  *     (retain_flash_op_begin()..end()): it only raises a flag and
  *     retain_service() writes later, when the Flash is free;
  *   - does nothing if no retain tag changed since the last saved record;
  *   - does nothing if called again within RETAIN_EMERGENCY_MIN_INTERVAL_MS
  *     of the previous emergency write;
- *   - defers to the main loop if the active sector is full (an erase is
- *     needed -- the pre-erase makes this rare) or the write did not verify.
- * Uses about 0.6 KB of stack (record buffer + tag snapshot).
+ *   - defers to the main loop if no blank page is left (an erase is needed
+ *     -- the 2 reserve pages make this rare) or the write did not verify;
+ *   - does nothing while the write position is unknown (migration pending).
+ * Uses about 0.4 KB of stack (page buffer x2 + tag snapshot).
  */
 void retain_emergency_snapshot(void);
 
@@ -131,7 +147,7 @@ void retain_flash_op_begin(void);
 void retain_flash_op_end(void);
 
 /*
- * True when the 32 retain tags differ from what the newest Flash record holds (or no record
+ * True when the 32 retain tags differ from what the newest Flash page holds (or no record
  * has been read / written since boot), i.e. a snapshot is still due. Read-only, main loop
  * only; used for the FLASH_DIRTY bit of the Slave SYS_DIAG status_flags (plc_mbs).
  */

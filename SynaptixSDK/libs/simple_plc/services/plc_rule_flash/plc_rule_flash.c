@@ -28,6 +28,9 @@
 #if SPLC_MBW_ENABLE
 #include "plc_mbw.h"        /* plc_mbw_export()/plc_mbw_import(): MB_WRITE blocks (decision 48) */
 #endif
+#if SPLC_PULSE_ENABLE
+#include "plc_pulse.h"      /* plc_pulse_export()/plc_pulse_import(): PULSE_OUT config, phase 2 EXT section */
+#endif
 #if SPLC_MQTT_SUB_ENABLE
 #include "plc_mqtt_sub.h"   /* plc_mqtt_sub_export()/plc_mqtt_sub_import(): MQTT Subscribe blocks (decision 47) */
 #endif
@@ -47,8 +50,8 @@ _Static_assert(SPLC_RULE_FLASH_RECORD_MAX_SIZE ==
                (SPLC_RULE_FLASH_HEADER_SIZE + (uint32_t)MAX_RULES * SPLC_RULE_FLASH_RECORD_WIRE_SIZE +
                 SPLC_RULE_FLASH_FB_SIZE + SPLC_RULE_FLASH_MQTT_RESERVE + SPLC_RULE_FLASH_MB_RESERVE +
                 SPLC_RULE_FLASH_TYPES_RESERVE + SPLC_RULE_FLASH_SUB_RESERVE + SPLC_RULE_FLASH_MBW_RESERVE +
-                SPLC_RULE_FLASH_ZIGBEE_RESERVE + SPLC_RULE_FLASH_WILL_RESERVE),
-               "SPLC_RULE_FLASH_RECORD_MAX_SIZE out of sync with MAX_RULES / FB / MQTT / MB / TYPES / SUB / MBW / ZIGBEE / WILL size");
+                SPLC_RULE_FLASH_ZIGBEE_RESERVE + SPLC_RULE_FLASH_WILL_RESERVE + SPLC_RULE_FLASH_EXT_RESERVE),
+               "SPLC_RULE_FLASH_RECORD_MAX_SIZE out of sync with MAX_RULES / FB / MQTT / MB / TYPES / SUB / MBW / ZIGBEE / WILL / EXT size");
 
 #if SPLC_ZIGBEE_ENABLE
 _Static_assert(SPLC_RULE_FLASH_ZIGBEE_SIZE == PLC_ZIGBEE_FLASH_SIZE,
@@ -86,6 +89,26 @@ _Static_assert(SPLC_RULE_FLASH_MBW_SIZE == PLC_MBW_FLASH_SIZE,
 _Static_assert(SPLC_RULE_FLASH_SUB_SIZE == PLC_MQTT_SUB_FLASH_SIZE,
                "SPLC_RULE_FLASH_SUB_SIZE out of sync with PLC_MQTT_SUB_FLASH_SIZE");
 #endif
+/* Phase 2 EXT segments: the sizes in splc_flash_define.h must match the modules'. */
+#if SPLC_MQTT_ENABLE
+_Static_assert(SPLC_RULE_FLASH_EXT_PUB_SIZE == PLC_MQTT_EXT_FLASH_SIZE,
+               "SPLC_RULE_FLASH_EXT_PUB_SIZE out of sync with PLC_MQTT_EXT_FLASH_SIZE");
+#endif
+#if SPLC_MQTT_SUB_ENABLE
+_Static_assert(SPLC_RULE_FLASH_EXT_SUB_SIZE == PLC_MQTT_SUB_EXT_FLASH_SIZE,
+               "SPLC_RULE_FLASH_EXT_SUB_SIZE out of sync with PLC_MQTT_SUB_EXT_FLASH_SIZE");
+#endif
+#if SPLC_PULSE_ENABLE
+_Static_assert(SPLC_RULE_FLASH_EXT_PULSE_SIZE == PLC_PULSE_FLASH_SIZE,
+               "SPLC_RULE_FLASH_EXT_PULSE_SIZE out of sync with PLC_PULSE_FLASH_SIZE");
+#endif
+/* The (0,1) combination must be exactly "FB V2 flag without the FB flag", inside the FB flag bits. */
+_Static_assert(SPLC_RULE_FLASH_EXT_FLAG_VALUE == SPLC_RULE_FLASH_FB_V2_FLAG &&
+               SPLC_RULE_FLASH_EXT_FLAG_MASK == (SPLC_RULE_FLASH_FB_FLAG | SPLC_RULE_FLASH_FB_V2_FLAG),
+               "the EXT announcement must be (FB flag, FB V2 flag) = (0, 1)");
+_Static_assert((SPLC_RULE_FLASH_EXT_HDR_SIZE + SPLC_RULE_FLASH_EXT_PUB_SIZE + SPLC_RULE_FLASH_EXT_SUB_SIZE +
+                SPLC_RULE_FLASH_EXT_PULSE_SIZE) == 1796U,
+               "EXT worst case is 4 + 768 + 768 + 256 = 1796 bytes");
 #define RULE_FLASH_FLAGS_OWNED (SPLC_RULE_FLASH_FB_FLAG | SPLC_RULE_FLASH_FB_V2_FLAG | \
                                 SPLC_RULE_FLASH_MQTT_OWNED_FLAG | SPLC_RULE_FLASH_MB_OWNED_FLAG | \
                                 SPLC_RULE_FLASH_TYPES_OWNED_FLAG | SPLC_RULE_FLASH_SUB_OWNED_FLAG | \
@@ -197,6 +220,12 @@ typedef struct {
 #if SPLC_MQTT_ENABLE
     uint32_t will_size;   /* 0 (none) or 64; the member does not exist when SPLC_MQTT_ENABLE = 0 */
 #endif
+    /* Phase 2 EXT section. Present in EVERY build: a record is sized the same way whatever features this
+     * build has, so a build without a feature can still step over that feature's segment. */
+    bool     ext_present; /* the field says (bit 15, bit 14) = (0, 1) */
+    bool     ext_bad;     /* ext_present but the EXT header is unusable (no bit / unknown bit / does not fit) */
+    uint16_t ext_bits;    /* SPLC_RULE_FLASH_EXT_BIT_* of the segments that follow the 4-byte header */
+    uint32_t ext_size;    /* 0 (none) or 4 + the sizes of the segments in ext_bits */
 } rule_flash_layout_t;
 
 /*
@@ -220,7 +249,15 @@ typedef struct {
 static void rule_flash_split_field(uint16_t field, rule_flash_layout_t *l)
 {
     l->rule_count = (uint16_t)(field & SPLC_RULE_FLASH_COUNT_MASK);
-    if ((field & SPLC_RULE_FLASH_FB_FLAG) == 0U) {
+    l->ext_present = false;
+    l->ext_bad     = false;
+    l->ext_bits    = 0U;
+    l->ext_size    = 0U;
+    if ((field & SPLC_RULE_FLASH_EXT_FLAG_MASK) == SPLC_RULE_FLASH_EXT_FLAG_VALUE) {
+        /* (0, 1): FB V2 section present AND an EXT section follows the Last Will section. */
+        l->fb_size      = SPLC_RULE_FLASH_FB_SIZE;
+        l->ext_present  = true;
+    } else if ((field & SPLC_RULE_FLASH_FB_FLAG) == 0U) {
         l->fb_size = 0U;
     } else if ((field & SPLC_RULE_FLASH_FB_V2_FLAG) != 0U) {
         l->fb_size = SPLC_RULE_FLASH_FB_SIZE;
@@ -256,7 +293,7 @@ static void rule_flash_split_field(uint16_t field, rule_flash_layout_t *l)
  * Layout: header | rules | FB | MQTT | TYPES (decision 41), so the MQTT section starts at
  * RULE_FLASH_DATA_OFFSET + rule_count * 32 + fb_size, MB at that + mqtt_size and
  * TYPES at that + mb_size. */
-static uint32_t rule_flash_record_size(const rule_flash_layout_t *l)
+static uint32_t rule_flash_base_size(const rule_flash_layout_t *l)
 {
     uint32_t size = RULE_FLASH_DATA_OFFSET +
                     (uint32_t)l->rule_count * SPLC_RULE_FLASH_RECORD_WIRE_SIZE +
@@ -280,6 +317,59 @@ static uint32_t rule_flash_record_size(const rule_flash_layout_t *l)
     size += l->will_size;
 #endif
     return size;
+}
+
+/* Total bytes of a record = everything up to and including the Last Will section (the "base") plus the
+ * phase 2 EXT section when there is one. The CRC and every read/write use this size. */
+static uint32_t rule_flash_record_size(const rule_flash_layout_t *l)
+{
+    return rule_flash_base_size(l) + l->ext_size;
+}
+
+/* Size of the EXT segments announced by `bits` (0 when `bits` has an unknown bit or none). */
+static uint32_t rule_flash_ext_segments_size(uint16_t bits)
+{
+    if (bits == 0U || (bits & (uint16_t)~SPLC_RULE_FLASH_EXT_KNOWN_BITS) != 0U) {
+        return 0U;
+    }
+    uint32_t n = 0U;
+    if ((bits & SPLC_RULE_FLASH_EXT_BIT_PULSE) != 0U) { n += SPLC_RULE_FLASH_EXT_PULSE_SIZE; }
+    if ((bits & SPLC_RULE_FLASH_EXT_BIT_PUB)   != 0U) { n += SPLC_RULE_FLASH_EXT_PUB_SIZE; }
+    if ((bits & SPLC_RULE_FLASH_EXT_BIT_SUB)   != 0U) { n += SPLC_RULE_FLASH_EXT_SUB_SIZE; }
+    return n;
+}
+
+/* The EXT size is not in the 8-byte header: it is found by reading the 4-byte EXT header that sits right
+ * after the base part of the record at `addr`. Only called for ext_present layouts whose rule_count is
+ * already known to be <= MAX_RULES (the base size is then bounded). Any unusable EXT header sets ext_bad
+ * and leaves ext_size 0; the callers reject such a record. */
+static void rule_flash_ext_resolve(uint32_t addr, rule_flash_layout_t *l)
+{
+    l->ext_size = 0U;
+    l->ext_bits = 0U;
+    l->ext_bad  = false;
+    if (!l->ext_present) {
+        return;
+    }
+    if (l->rule_count > MAX_RULES) {
+        l->ext_bad = true;   /* garbage header: the base size is meaningless */
+        return;
+    }
+    const uint32_t base = rule_flash_base_size(l);
+    if (base + SPLC_RULE_FLASH_EXT_HDR_SIZE > SPLC_FLASH_RULE_TABLE_SIZE) {
+        l->ext_bad = true;
+        return;
+    }
+    uint8_t hdr[SPLC_RULE_FLASH_EXT_HDR_SIZE];
+    sx_flash_read(addr + base, hdr, SPLC_RULE_FLASH_EXT_HDR_SIZE);
+    const uint16_t bits = read_u16_be(&hdr[0]);
+    const uint32_t segs = rule_flash_ext_segments_size(bits);
+    if (segs == 0U || base + SPLC_RULE_FLASH_EXT_HDR_SIZE + segs > SPLC_FLASH_RULE_TABLE_SIZE) {
+        l->ext_bad = true;
+        return;
+    }
+    l->ext_bits = bits;
+    l->ext_size = SPLC_RULE_FLASH_EXT_HDR_SIZE + segs;
 }
 
 /*
@@ -349,7 +439,30 @@ static uint32_t rule_flash_build_record(uint32_t seq_num)
         .will_size   = plc_mqtt_will_is_default() ? 0U : SPLC_RULE_FLASH_WILL_SIZE,
 #endif
     };
+    /* Phase 2 EXT section: written only when at least one phase-2 block has content ("empty" = every
+     * register 0). Without any, the record is byte-identical to the one older firmware wrote. */
+    layout.ext_present = false;
+    layout.ext_bad     = false;
+    layout.ext_bits    = 0U;
+    layout.ext_size    = 0U;
+#if SPLC_PULSE_ENABLE
+    if (!plc_pulse_is_default()) { layout.ext_bits |= SPLC_RULE_FLASH_EXT_BIT_PULSE; }
+#endif
+#if SPLC_MQTT_ENABLE
+    if (!plc_mqtt_ext_is_default()) { layout.ext_bits |= SPLC_RULE_FLASH_EXT_BIT_PUB; }
+#endif
+#if SPLC_MQTT_SUB_ENABLE
+    if (!plc_mqtt_sub_ext_is_default()) { layout.ext_bits |= SPLC_RULE_FLASH_EXT_BIT_SUB; }
+#endif
+    if (layout.ext_bits != 0U) {
+        layout.ext_present = true;
+        layout.ext_size    = SPLC_RULE_FLASH_EXT_HDR_SIZE + rule_flash_ext_segments_size(layout.ext_bits);
+    }
     uint16_t field = (uint16_t)(layout.rule_count | SPLC_RULE_FLASH_FB_FLAG | SPLC_RULE_FLASH_FB_V2_FLAG);
+    if (layout.ext_present) {
+        /* (bit 15, bit 14) = (0, 1): FB V2 present + EXT section. */
+        field = (uint16_t)((field & (uint16_t)~SPLC_RULE_FLASH_EXT_FLAG_MASK) | SPLC_RULE_FLASH_EXT_FLAG_VALUE);
+    }
 #if SPLC_MQTT_ENABLE
     field |= SPLC_RULE_FLASH_MQTT_FLAG;   /* every save of an MQTT build carries the MQTT section */
 #endif
@@ -433,7 +546,36 @@ static uint32_t rule_flash_build_record(uint32_t seq_num)
     }
 #endif
 
-    /* The one CRC covers header + rules + FB + MQTT + MB + TYPES + SUB + MBW + ZIGBEE + WILL sections. */
+    if (layout.ext_present) {
+        /* EXT section (the very last): 4-byte header (flag bits, 16 reserved bits = 0), then the segments
+         * in bit order. It starts right after the Last Will section (or after the last section when no
+         * Will is written): the base size of the record. */
+        const uint32_t ext_off = rule_flash_base_size(&layout);
+        uint8_t *e = &s_rule_flash_buf[ext_off];
+        write_u16_be(&e[0], layout.ext_bits);
+        write_u16_be(&e[2], 0U);
+        uint32_t o = SPLC_RULE_FLASH_EXT_HDR_SIZE;
+#if SPLC_PULSE_ENABLE
+        if ((layout.ext_bits & SPLC_RULE_FLASH_EXT_BIT_PULSE) != 0U) {
+            plc_pulse_export(&e[o]);
+            o += SPLC_RULE_FLASH_EXT_PULSE_SIZE;
+        }
+#endif
+#if SPLC_MQTT_ENABLE
+        if ((layout.ext_bits & SPLC_RULE_FLASH_EXT_BIT_PUB) != 0U) {
+            plc_mqtt_ext_export(&e[o]);
+            o += SPLC_RULE_FLASH_EXT_PUB_SIZE;
+        }
+#endif
+#if SPLC_MQTT_SUB_ENABLE
+        if ((layout.ext_bits & SPLC_RULE_FLASH_EXT_BIT_SUB) != 0U) {
+            plc_mqtt_sub_ext_export(&e[o]);
+            o += SPLC_RULE_FLASH_EXT_SUB_SIZE;
+        }
+#endif
+    }
+
+    /* The one CRC covers header + rules + FB + MQTT + MB + TYPES + SUB + MBW + ZIGBEE + WILL + EXT. */
     uint32_t record_size = rule_flash_record_size(&layout);
     uint16_t crc = rule_flash_record_crc(s_rule_flash_buf, record_size);
     write_u16_be(&s_rule_flash_buf[RULE_FLASH_CRC_OFFSET], crc);
@@ -503,6 +645,7 @@ static void rule_flash_read_header(uint32_t addr, uint32_t *seq_num_out, rule_fl
     }
     if (layout_out != NULL) {
         rule_flash_split_field(read_u16_be(&header[RULE_FLASH_COUNT_OFFSET]), layout_out);
+        rule_flash_ext_resolve(addr, layout_out);
     }
 }
 
@@ -524,11 +667,18 @@ static bool rule_flash_read_and_validate(uint32_t addr, uint32_t *seq_num_out, r
     rule_flash_layout_t layout;
     rule_flash_read_header(addr, NULL, &layout);
 
-    if (layout.rule_count > MAX_RULES) {
+    if (layout.rule_count > MAX_RULES || layout.ext_bad) {
         return false;
     }
 
     uint32_t record_size = rule_flash_record_size(&layout);
+    if (record_size > sizeof(s_rule_flash_buf)) {
+        /* A record with EXT segments this build has no room for (a feature is compiled out here). Never
+         * read past the buffer: reject it like any record this build does not understand. */
+        log_warn(TAG, "record at 0x%08lX needs %lu bytes, this build holds %lu -- rejected",
+                 (unsigned long)addr, (unsigned long)record_size, (unsigned long)sizeof(s_rule_flash_buf));
+        return false;
+    }
     sx_flash_read(addr, s_rule_flash_buf, record_size);
 
     uint16_t stored_crc   = read_u16_be(&s_rule_flash_buf[RULE_FLASH_CRC_OFFSET]);
@@ -755,6 +905,53 @@ static void rule_flash_apply_buffer(const rule_flash_layout_t *l, const char *fr
         log_warn(TAG, "Last Will section in Flash %s failed validation -- Last Will left DISABLED", from);
     }
 #endif
+
+    /* Phase 2 EXT section. Each segment is imported on its own: one that fails validation leaves ITS
+     * blocks at their defaults (empty) without touching the others. A segment whose feature is compiled
+     * out of this build is stepped over (its size is known from the bit) and ignored. */
+    if (l->ext_size == 0U) {
+        log_debug(TAG, "Flash %s has no phase-2 EXT section", from);
+    } else {
+        const uint8_t *e = s_rule_flash_buf + rule_flash_base_size(l);
+        uint32_t o = SPLC_RULE_FLASH_EXT_HDR_SIZE;
+        if ((l->ext_bits & SPLC_RULE_FLASH_EXT_BIT_PULSE) != 0U) {
+#if SPLC_PULSE_ENABLE
+            if (plc_pulse_import(&e[o])) {
+                log_info(TAG, "PULSE config restored from Flash %s", from);
+            } else {
+                log_warn(TAG, "PULSE segment in Flash %s failed validation -- PULSE left empty", from);
+            }
+#else
+            log_warn(TAG, "Flash %s holds a PULSE segment this build ignores (SPLC_PULSE_ENABLE=0)", from);
+#endif
+            o += SPLC_RULE_FLASH_EXT_PULSE_SIZE;
+        }
+        if ((l->ext_bits & SPLC_RULE_FLASH_EXT_BIT_PUB) != 0U) {
+#if SPLC_MQTT_ENABLE
+            if (plc_mqtt_ext_import(&e[o])) {
+                log_info(TAG, "MQTT publish blocks 4..7 restored from Flash %s", from);
+            } else {
+                log_warn(TAG, "MQTT publish blocks 4..7 in Flash %s failed validation -- left DISABLED", from);
+            }
+#else
+            log_warn(TAG, "Flash %s holds MQTT blocks 4..7 this build ignores (SPLC_MQTT_ENABLE=0)", from);
+#endif
+            o += SPLC_RULE_FLASH_EXT_PUB_SIZE;
+        }
+        if ((l->ext_bits & SPLC_RULE_FLASH_EXT_BIT_SUB) != 0U) {
+#if SPLC_MQTT_SUB_ENABLE
+            if (plc_mqtt_sub_ext_import(&e[o])) {
+                log_info(TAG, "MQTT subscribe blocks 2..7 restored from Flash %s", from);
+            } else {
+                log_warn(TAG, "MQTT subscribe blocks 2..7 in Flash %s failed validation -- left DISABLED", from);
+            }
+#else
+            log_warn(TAG, "Flash %s holds MQTT subscribe blocks 2..7 this build ignores (SPLC_MQTT_SUB_ENABLE=0)", from);
+#endif
+            o += SPLC_RULE_FLASH_EXT_SUB_SIZE;
+        }
+        (void)o;
+    }
 }
 
 void plc_rule_flash_load(void)

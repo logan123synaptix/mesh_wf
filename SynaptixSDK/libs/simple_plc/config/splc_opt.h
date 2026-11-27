@@ -370,6 +370,21 @@
 #endif
 
 /* ======================================================================
+ * PULSE_OUT configuration storage (phase 2, window 0x1200..0x12FF)
+ * ======================================================================
+ * 1 = the library STORES and reads back the PULSE_OUT configuration: 8 blocks x 32 B
+ * (16 registers each, 0x1200..0x127F; 0x1280..0x12FF read as 0). It does NOT drive any
+ * pulse output: the PULSE_OUT behaviour is ported by the user (services/plc_pulse/plc_pulse.h).
+ * The blocks go through the same draft / COMMIT / discard path as the MQTT blocks and are saved
+ * in the phase-2 EXT section of the Flash Rule Table record (written only when a block has
+ * content, see splc_flash_define.h). Adds up to 256 B to a record.
+ * 0 = nothing changes: no code, no Flash segment, the exact baseline binary. The default is 0,
+ * like every other optional feature; a product turns it on in its splcopts.h. */
+#ifndef SPLC_PULSE_ENABLE
+#define SPLC_PULSE_ENABLE                0
+#endif
+
+/* ======================================================================
  * Zigbee port configuration (SPLC-SPEC-ZIGBEE-006 v0.2, handoff decision 98)
  * ======================================================================
  * 1 = the Zigbee configuration block 0x1700..0x173F: the App writes role, slave

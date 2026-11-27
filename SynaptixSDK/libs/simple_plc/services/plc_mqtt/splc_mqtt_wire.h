@@ -38,7 +38,13 @@ extern "C" {
  * 1. MODBUS HOLDING REGISTER MAP ADDRESSES & LIMITS
  * ========================================================================= */
 #define SPLC_MODBUS_REG_MQTT_TELEMETRY_BASE   0x0C00
-#define SPLC_MQTT_MAX_TELEMETRY_BLOCKS        4
+/* Phase 2: 8 telemetry blocks in total. Blocks 0..3 ("legacy") stay at 0x0C00 and keep the 960-byte
+ * Flash section (4 blocks + broker). Blocks 4..7 ("extension") live in their own Modbus window and in
+ * the optional extension section of the rule record -- see plc_rule_flash.c. */
+#define SPLC_MQTT_MAX_TELEMETRY_BLOCKS        8
+#define SPLC_MQTT_LEGACY_TELEMETRY_BLOCKS     4
+#define SPLC_MQTT_EXT_TELEMETRY_BLOCKS        (SPLC_MQTT_MAX_TELEMETRY_BLOCKS - SPLC_MQTT_LEGACY_TELEMETRY_BLOCKS)
+#define SPLC_MODBUS_REG_MQTT_TELEMETRY_EXT_BASE 0x1800   /* blocks 4..7: 4 x 96 = 384 registers, 0x1800..0x197F */
 #define SPLC_MQTT_REGS_PER_BLOCK              96
 #define SPLC_MQTT_BYTES_PER_BLOCK             192
 #define SPLC_MQTT_MAX_TOPIC_CHARS             32
@@ -187,6 +193,9 @@ typedef SPLC_MqttBrokerConfig_t splc_mqtt_broker_config_t;
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(SPLC_MqttTelemetryBlock_t) == 192, "SPLC_MqttTelemetryBlock_t must be 192 bytes (96 regs)");
 _Static_assert(sizeof(SPLC_MqttBrokerConfig_t)   == 192, "SPLC_MqttBrokerConfig_t must be 192 bytes (96 regs)");
+_Static_assert(SPLC_MQTT_LEGACY_TELEMETRY_BLOCKS * SPLC_MQTT_BYTES_PER_BLOCK + SPLC_MQTT_BROKER_CONFIG_BYTES == 960,
+               "the legacy MQTT Flash section (4 blocks + broker) must stay 960 bytes: older firmware and the record format depend on it");
+_Static_assert(SPLC_MQTT_EXT_TELEMETRY_BLOCKS == 4, "the extension window 0x1800..0x197F holds exactly 4 blocks");
 #endif
 
 #ifdef __cplusplus

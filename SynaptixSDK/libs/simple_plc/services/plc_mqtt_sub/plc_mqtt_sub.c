@@ -15,8 +15,12 @@
 
 static const char *TAG = "PLC_MQTT_SUB";
 
-#define BLOCKS   PLC_MQTT_SUB_BLOCKS
+#define BLOCKS   PLC_MQTT_SUB_BLOCKS          /* 8: legacy 0..1 + extension 2..7 */
+#define LEGACY   PLC_MQTT_SUB_LEGACY_BLOCKS
 #define REGS     PLC_MQTT_SUB_BLOCK_REGS
+_Static_assert(PLC_MQTT_SUB_BLOCKS <= 8U, "s_draft_mask is 8 bits: one bit per block");
+_Static_assert(PLC_MQTT_SUB_EXT_FLASH_SIZE == (PLC_MQTT_SUB_BLOCKS - PLC_MQTT_SUB_LEGACY_BLOCKS) * PLC_MQTT_SUB_BLOCK_REGS * 2U,
+               "extension Flash image = the register images of blocks 2..7");
 #define DEPTH    ((unsigned)SPLC_MQTT_SUB_FIFO_DEPTH)
 
 /* --- block field offsets (register index inside a block) ----------------- */
@@ -680,6 +684,29 @@ plc_mqtt_sub_write_result_t plc_mqtt_sub_write(uint16_t offset, uint16_t quantit
     return PLC_MQTT_SUB_WRITE_OK;
 }
 
+void plc_mqtt_sub_ext_read(uint16_t offset, uint16_t quantity, uint16_t *registers_out)
+{
+    for (uint16_t i = 0U; i < quantity; i++) {
+        const uint16_t o = (uint16_t)(offset + i);
+        registers_out[i] = (o < PLC_MQTT_SUB_EXT_REGS) ? s_run[LEGACY + o / REGS][o % REGS] : 0U;
+    }
+}
+
+plc_mqtt_sub_write_result_t plc_mqtt_sub_ext_write(uint16_t offset, uint16_t quantity, const uint16_t *registers)
+{
+    if ((uint32_t)offset + quantity > PLC_MQTT_SUB_EXT_REGS) { return PLC_MQTT_SUB_WRITE_BAD_ADDRESS; }
+    for (uint16_t i = 0U; i < quantity; i++) {
+        const uint16_t o = (uint16_t)(offset + i);
+        const unsigned blk = LEGACY + o / REGS;
+        if ((s_draft_mask & (1U << blk)) == 0U) {
+            memcpy(s_draft[blk], s_run[blk], sizeof(s_draft[blk]));    /* a partial write keeps the rest */
+            s_draft_mask |= (uint8_t)(1U << blk);
+        }
+        s_draft[blk][o % REGS] = registers[i];
+    }
+    return PLC_MQTT_SUB_WRITE_OK;
+}
+
 bool plc_mqtt_sub_validate_draft(void)
 {
     for (unsigned i = 0U; i < BLOCKS; i++) {
@@ -710,35 +737,75 @@ void plc_mqtt_sub_commit_draft(void)
 
 void plc_mqtt_sub_discard_draft(void) { s_draft_mask = 0U; }
 
-void plc_mqtt_sub_export(uint8_t *out)
+/* Blocks [first, first + n): `out` / `in` start at the image of block `first`. */
+static void blocks_export(uint8_t *out, unsigned first, unsigned n)
 {
-    for (unsigned b = 0U; b < BLOCKS; b++) {
+    for (unsigned b = 0U; b < n; b++) {
         for (unsigned r = 0U; r < REGS; r++) {
-            const uint16_t v = s_run[b][r];
+            const uint16_t v = s_run[first + b][r];
             out[(b * REGS + r) * 2U]      = (uint8_t)(v >> 8);
             out[(b * REGS + r) * 2U + 1U] = (uint8_t)(v & 0xFFU);
         }
     }
 }
 
-bool plc_mqtt_sub_import(const uint8_t *in)
+static bool blocks_import(const uint8_t *in, unsigned first, unsigned n)
 {
-    uint16_t blk[REGS];                          /* 128 B on the stack: no 256 B static copy */
-    for (unsigned b = 0U; b < BLOCKS; b++) {
+    uint16_t blk[REGS];                          /* 128 B on the stack: no static copy */
+    for (unsigned b = 0U; b < n; b++) {
         for (unsigned r = 0U; r < REGS; r++) {
             blk[r] = (uint16_t)(((uint16_t)in[(b * REGS + r) * 2U] << 8) | in[(b * REGS + r) * 2U + 1U]);
         }
-        if (!block_valid(blk, b)) { return false; }                  /* nothing applied yet */
+        if (!block_valid(blk, first + b)) { return false; }          /* nothing applied yet */
     }
-    for (unsigned b = 0U; b < BLOCKS; b++) {
+    for (unsigned b = 0U; b < n; b++) {
         for (unsigned r = 0U; r < REGS; r++) {
-            s_run[b][r] = (uint16_t)(((uint16_t)in[(b * REGS + r) * 2U] << 8) | in[(b * REGS + r) * 2U + 1U]);
+            s_run[first + b][r] = (uint16_t)(((uint16_t)in[(b * REGS + r) * 2U] << 8) | in[(b * REGS + r) * 2U + 1U]);
         }
-        block_reset(b);
+        block_reset(first + b);
     }
     s_draft_mask = 0U;
     s_gen++;
     return true;
+}
+
+void plc_mqtt_sub_export(uint8_t *out)
+{
+    blocks_export(out, 0U, LEGACY);              /* blocks 0..1 only: byte-identical to phase 1 */
+}
+
+bool plc_mqtt_sub_import(const uint8_t *in)
+{
+    return blocks_import(in, 0U, LEGACY);
+}
+
+void plc_mqtt_sub_ext_export(uint8_t *out)
+{
+    blocks_export(out, LEGACY, BLOCKS - LEGACY);
+}
+
+bool plc_mqtt_sub_ext_import(const uint8_t *in)
+{
+    return blocks_import(in, LEGACY, BLOCKS - LEGACY);
+}
+
+bool plc_mqtt_sub_ext_is_default(void)
+{
+    for (unsigned b = LEGACY; b < BLOCKS; b++) {
+        for (unsigned r = 0U; r < REGS; r++) {
+            if (s_run[b][r] != 0U) { return false; }
+        }
+    }
+    return true;
+}
+
+void plc_mqtt_sub_ext_clear(void)
+{
+    for (unsigned b = LEGACY; b < BLOCKS; b++) {
+        memset(s_run[b], 0, sizeof(s_run[b]));
+        block_reset(b);
+    }
+    s_gen++;                                      /* the set of topics changed: the host re-subscribes */
 }
 
 /* ------------------------------------------------------------------------ */

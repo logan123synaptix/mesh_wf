@@ -60,6 +60,7 @@
 /* --- MQTT Subscribe ----------------------------------------------------- */
 /* #define SPLC_MQTT_SUB_ENABLE          0 */      /* 1 = remote commands/setpoints from MQTT into tags (needs SPLC_MQTT_ENABLE 1); 0 = no change at all */
 /* #define SPLC_MQTT_SUB_FIFO_DEPTH      1 */      /* 1..8 queued messages per block for FIFO delivery; 1 = latest only */
+/* #define SPLC_PULSE_ENABLE             0 */      /* 1 = store/read back the PULSE_OUT config 0x1200..0x12FF (storage only, no pulse behaviour); 0 = no change at all */
 
 /* --- Zigbee port configuration (SPLC-SPEC-ZIGBEE-006) -------------------- */
 /* #define SPLC_ZIGBEE_ENABLE            0 */      /* 1 = Zigbee configuration block 0x1700..0x173F (role, slave id, PAN id, channel, antenna, network key) saved with the Rule Table; the host registers its Zigbee port; 0 = no change at all */
