@@ -97,4 +97,6 @@
 #define SPLC_WDG_FLASH_GRACE_MS       3000U   /* extra time for the engine task around a Flash erase+write */
 #define SPLC_WDG_ST67_START_GRACE_MS  30000U  /* extra time for st67w611_init()+start() */
 
+#define SPLC_PULSE_ENABLE             1
+
 #endif /* SPLCOPTS_H */
