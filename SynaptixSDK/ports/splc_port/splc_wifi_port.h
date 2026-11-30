@@ -97,6 +97,17 @@ int splc_wifi_port_link_state(void);
 void     splc_wifi_port_loop_tick(void);
 uint32_t splc_wifi_port_loop_age_ms(void);
 
+/* ST67 task (called by the MQTT supervisor, sx_mqtt.c). Asks the worker to drop the Wi-Fi link and join
+ * the configured network again. Never blocks: it only queues the request. Returns false when there is
+ * nothing to rejoin (the App does not want the link, module not ready) or a connect is already
+ * running; the caller may ask again later. */
+bool splc_wifi_port_relink(const char *why);
+
+/* Any task. true while the Wi-Fi worker knows the ST67 does not answer: the last AT probe made while
+ * the link was down got no answer, or the last soft reset failed. Cleared by an answered probe or a
+ * successful reset. Lets the MQTT supervisor see a hung module when there is no IP to ask through. */
+bool splc_wifi_port_module_unresponsive(void);
+
 /* Facade event hook (st67w611_config_t.event_cb). Vendor callback context: it only copies
  * a few values and wakes the ST67 task. Safe to call before splc_wifi_port_init(). */
 void splc_wifi_port_on_event(st67w611_event_t event, void *event_data);
@@ -121,6 +132,8 @@ static inline bool splc_wifi_port_has_ip(void) { return false; }
 static inline int  splc_wifi_port_link_state(void) { return 0; }
 static inline void     splc_wifi_port_loop_tick(void) {}
 static inline uint32_t splc_wifi_port_loop_age_ms(void) { return 0U; }
+static inline bool splc_wifi_port_relink(const char *why) { (void)why; return false; }
+static inline bool splc_wifi_port_module_unresponsive(void) { return false; }
 static inline void splc_wifi_port_on_event(st67w611_event_t event, void *event_data)
 { (void)event; (void)event_data; }
 

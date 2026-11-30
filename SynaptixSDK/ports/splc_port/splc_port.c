@@ -1,3 +1,4 @@
+#include "main.h"                    /* NVIC_SystemReset (host_board_reset) */
 #include "splc_port.h"
 #include "splc_wifi_port.h"
 #include "splc_rtc_port.h"
@@ -433,6 +434,17 @@ static void wifi_task(void *arg)
 }
 #endif /* SPLC_HOST_WIFI_TASK */
 
+/* Last resort of the MQTT supervisor (sx_mqtt.c, D14/D16): reset the whole board. Called from the ST67
+ * task only when MQTT has been down for SX_MQTT_BOARD_RESET_AFTER_MS AND the module does not answer.
+ * The next boot logs "reset cause ... SOFT=1" (splc_wdt_port_boot_report). Not tied to
+ * SPLC_WDG_ENABLE: it is a plain system reset. */
+static void host_board_reset(const char *why)
+{
+    log_error("NET_RECOVERY", "resetting the board: %s", (why != NULL) ? why : "?");
+    vTaskDelay(pdMS_TO_TICKS(200U));   /* let the log line leave over USB-CDC */
+    NVIC_SystemReset();
+}
+
 bool splc_host_start(void)
 {
     static bool started;
@@ -441,6 +453,17 @@ bool splc_host_start(void)
     }
 
     splc_wdt_port_init();   /* hooks + channel NET, before the tasks exist (no logging yet) */
+
+#if SPLC_MQTT_ENABLE
+    {
+        static const sx_mqtt_recovery_ops_t recovery_ops = {
+            .wifi_relink         = splc_wifi_port_relink,
+            .board_reset         = host_board_reset,
+            .module_unresponsive = splc_wifi_port_module_unresponsive,
+        };
+        sx_mqtt_set_recovery_ops(&recovery_ops);   /* before the ST67 task exists */
+    }
+#endif
 
     if (xTaskCreate(splc_task, "SPLC", (configSTACK_DEPTH_TYPE)SPLC_HOST_TASK_STACK_WORDS,
                     NULL, SPLC_HOST_TASK_PRIO, NULL) != pdPASS) {

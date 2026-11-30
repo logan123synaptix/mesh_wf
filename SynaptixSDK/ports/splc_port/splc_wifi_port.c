@@ -22,23 +22,10 @@
 
 static const char *TAG = "SPLC_WIFI";
 
-/* Default network (app/app_config.h). Used ONLY while neither the App nor the Flash store has
- * given any Wi-Fi configuration; it is never written to Flash (the library saves only a
- * CONNECT that the App sent, and the default connect does not go through the library). */
-#ifndef WIFI_SSID_DEFAULT
-#define WIFI_SSID_DEFAULT       ""
-#endif
-#ifndef WIFI_PASSWORD_DEFAULT
-#define WIFI_PASSWORD_DEFAULT   ""
-#endif
 /* While idle (no connect / scan running) the worker re-reads the link state this often, so a
  * dropped link is noticed and logged even when the module sends no event. */
 #ifndef SPLC_HOST_WIFI_LINK_CHECK_MS
 #define SPLC_HOST_WIFI_LINK_CHECK_MS    10000U
-#endif
-/* Pause between two default-connect attempts while the link is down. */
-#ifndef SPLC_HOST_WIFI_DEFAULT_RETRY_MS
-#define SPLC_HOST_WIFI_DEFAULT_RETRY_MS 30000U
 #endif
 
 /* Automatic reconnect of the network the App configured or the Flash restored (the default
@@ -116,7 +103,7 @@ static const char *TAG = "SPLC_WIFI";
  * SPLC_HOST_WIFI_SMART_GAP_MAX_MS; set MAX = GAP for a fixed gap), so a weak signal is not reset
  * over and over. Everything starts again when the IP is back or the App sends a new CONNECT.
  * Limit: a module that is stuck but keeps reporting an SSID / password reason is NOT reset.
- * Also logs how long each failed connect took. Does not cover the compiled-in default network.
+ * Also logs how long each failed connect took.
  * 0 = no extra code, no extra log, the old reconnect (SPLC_HOST_WIFI_RECONNECT_MS, back-off).
  * Needs SPLC_HOST_WIFI_DIAG = 1 and SPLC_HOST_WIFI_RECONNECT = 1 (off by default if either is 0,
  * an error if forced to 1 then). */
@@ -160,6 +147,7 @@ static const char *TAG = "SPLC_WIFI";
 #define CMD_DISCONNECT  0x02U
 #define CMD_SCAN        0x04U
 #define CMD_REFRESH     0x08U     /* re-read the link state and IP from the facade */
+#define CMD_RELINK      0x10U     /* drop the link and join the configured network again (MQTT supervisor) */
 
 /* Live state seen by status(). Written by events and the worker, read by the engine task;
  * every access is inside a critical section (a few words, never a facade call). */
@@ -191,10 +179,11 @@ static uint8_t               s_ap_count;
 static uint16_t              s_scan_state = PLC_WIFI_SCAN_IDLE;
 static uint32_t              s_scan_deadline_ms;
 
-/* Default-network policy. s_load_done / s_stored come from the Flash load (engine task, once
- * at boot); s_user_touched is set by ANY connect / disconnect / erase request from the App or
- * the library (a stored auto-reconnect included): from then on the default is never used until
- * the next reset. Plain flags written by the engine task, read by the worker. */
+/* There is NO compiled-in network (decision D1, docs/SPLC_Net_Recovery_Design.md): the board joins
+ * only what the App configured (stored in Flash and restored at boot). s_load_done / s_stored come
+ * from the Flash load (engine task, once at boot); s_user_touched is set by ANY connect /
+ * disconnect / erase request from the App or the library. Plain flags written by the engine task,
+ * read by the worker. */
 static volatile bool         s_load_done;
 static volatile bool         s_stored;
 static volatile bool         s_user_touched;
@@ -210,8 +199,6 @@ static uint32_t              s_link_next_ms;      /* next idle link check, 0 = a
 static uint16_t              s_logged_conn = 0xFFFFU;   /* last link state printed */
 static uint16_t              s_logged_err;
 static uint32_t              s_logged_ip;         /* last IP printed (0 = none), worker only */
-static uint32_t              s_default_next_ms;   /* 0 = first attempt allowed at once */
-static bool                  s_default_logged;    /* the "why not" line is printed once */
 static uint32_t              s_ip_poll_until_ms;   /* 0 = not waiting for an IP */
 static uint32_t              s_ip_poll_next_ms;
 static uint32_t              s_mac_next_ms;
@@ -310,7 +297,7 @@ int splc_wifi_port_link_state(void)
         return 3;                                  /* SPLC_LINK_STATE_FAILED     */
     }
     if (!ready || connecting || !touched) {
-        return 1;                                  /* bring-up, a connect running, or the default join to come */
+        return 1;                                  /* bring-up, a connect running, or no configuration yet (D2: nothing to join) */
     }
     return 3;
 }
@@ -344,8 +331,7 @@ void splc_wifi_port_on_event(st67w611_event_t event, void *event_data)
         break;
     case ST67W611_EVENT_READY:
         /* After the bring-up, READY means the module restarted (soft reset): the AP link is gone.
-         * The default network comes back through default_service(); a network from the App or the
-         * Flash is rejoined by the worker (rejoin_after_module_restart). Flag only. */
+         * A network from the App or the Flash is rejoined by the worker (join_configured). Flag only. */
         if (s_ready) {
             s_rejoin_pending = true;
             post(CMD_REFRESH);
@@ -549,6 +535,7 @@ static void reason_log(void)
     }
 }
 
+static volatile bool s_module_silent;   /* the last AT probe / soft reset got no answer (see splc_wifi_port_module_unresponsive) */
 static uint16_t s_module_resets;       /* soft resets that finished OK, worker only */
 static uint16_t s_module_reset_fails;  /* soft resets that failed (module hung hard), worker only */
 static uint32_t s_module_reset_next_ms;/* earliest next attempt, 0 = at once */
@@ -580,9 +567,11 @@ static bool module_reset_now(const char *why)
     if (rs == ST67W611_OK) {
         if (s_module_resets < 0xFFFFU) { s_module_resets++; }
         s_diag_module_streak = 0U;             /* judge the module again from scratch */
+        s_module_silent = false;
         log_info(TAG, "ST67 soft reset OK: the network is rejoined after READY");
         return true;
     }
+    s_module_silent = true;
     if (s_module_reset_fails < 0xFFFFU) { s_module_reset_fails++; }
     log_warn(TAG, "ST67 soft reset FAILED: %s (module hung hard? next try in %lu s)",
              st67w611_status_string(rs), (unsigned long)(SPLC_HOST_WIFI_MODULE_RESET_MIN_MS / 1000U));
@@ -640,6 +629,7 @@ static bool fast_module_check(void)
     const uint32_t seq = st67w611_wifi_reason_get(&code);
     const bool got_reason = (seq != s_outage_reason_seq0);
 
+    s_module_silent = !answered;
     if (answered) {
         if (!s_fast_logged) {
             s_fast_logged = true;
@@ -783,6 +773,22 @@ static void do_disconnect(void)
         log_debug(TAG, "disconnect: %s", st67w611_status_string(st));
     }
     live_set(PLC_WIFI_CONN_DISCONNECTED, 0U, 0U);
+}
+
+static void join_configured(const char *msg);   /* defined below */
+
+/* Worker only. The MQTT supervisor found the session dead while the module still answers: drop the
+ * Wi-Fi link and join the configured network again. A join that fails is handled by the normal
+ * reconnect / smart-reset logic (and by the MQTT supervisor, which restarts the module after more
+ * dead sessions). */
+static void do_relink(void)
+{
+    if (s_connecting) {
+        return;                                /* a connect is already running: it rejoins anyway */
+    }
+    log_warn(TAG, "relink: dropping the Wi-Fi link and joining again");
+    do_disconnect();                           /* live state = DISCONNECTED, so the join below runs */
+    join_configured("relink: joining the configured Wi-Fi network");
 }
 
 /* ---- callbacks of plc_wifi (engine task; must return at once) ----------------------- */
@@ -950,7 +956,7 @@ void splc_wifi_port_init(void)
         return;
     }
 #if !SPLC_HOST_WIFI_PERSIST
-    s_load_done = true;                        /* nothing to load: the default may be used */
+    s_load_done = true;                        /* nothing to load */
 #endif
 #if !SPLC_HOST_WIFI_PERSIST
     log_warn(TAG, "no Wi-Fi persistence: credentials are lost at power-off");
@@ -971,6 +977,21 @@ void splc_wifi_port_set_ready(bool ready)
 }
 
 /* ---- link state log ----------------------------------------------------------------- */
+
+bool splc_wifi_port_relink(const char *why)
+{
+    (void)why;
+    if (!s_ready || !s_want_link || s_connecting) {
+        return false;                          /* nothing to rejoin, or a connect is running */
+    }
+    post(CMD_RELINK);
+    return true;
+}
+
+bool splc_wifi_port_module_unresponsive(void)
+{
+    return s_module_silent;
+}
 
 static const char *conn_name(uint16_t c)
 {
@@ -1010,42 +1031,14 @@ static void link_log(void)
     s_logged_err = err;
 }
 
-/* ---- default network ---------------------------------------------------------------- */
+/* ---- rejoin the configured network --------------------------------------------------- */
 
-static void default_connect(void)
+/* Worker only. Joins the network held in s_cfg (the App's, or the one restored from the Flash; the
+ * password stays there after op_connect). Used after a module restart and after a relink. Nothing
+ * to do when the link is up or joining, a connect is already running, Wi-Fi is disabled or no SSID
+ * is known. `msg` goes to the log. */
+static void join_configured(const char *msg)
 {
-    uint32_t gen;
-
-    taskENTER_CRITICAL();
-    memset(&s_cfg, 0, sizeof(s_cfg));
-    s_cfg.control_flags = PLC_WIFI_CTRL_ENABLE | PLC_WIFI_CTRL_DHCP;
-    strncpy(s_cfg.ssid, WIFI_SSID_DEFAULT, sizeof(s_cfg.ssid) - 1U);
-    strncpy(s_cfg.password, WIFI_PASSWORD_DEFAULT, sizeof(s_cfg.password) - 1U);
-    s_connecting = true;
-    s_gen++;
-    gen = s_gen;
-    taskEXIT_CRITICAL();
-
-    log_info(TAG, "no Wi-Fi configuration from the App or the Flash: connecting to the default \"%s\"",
-             WIFI_SSID_DEFAULT);
-    do_connect();
-
-    taskENTER_CRITICAL();
-    if (s_gen == gen) {
-        memset(s_cfg.password, 0, sizeof(s_cfg.password));   /* connect finished, nobody newer */
-    }
-    taskEXIT_CRITICAL();
-}
-
-/* Worker only. The module restarted and dropped the AP link. A network set by the App or restored
- * from the Flash is NOT rejoined by default_service(), so do it here from s_cfg (the password stays
- * there after op_connect). Nothing to do when the link is up or joining, a connect is already
- * running, Wi-Fi is disabled or no SSID is known. */
-static void rejoin_after_module_restart(void)
-{
-    if (!s_stored && !s_user_touched) {
-        return;                                /* default network: default_service() does it */
-    }
     bool go = false;
     taskENTER_CRITICAL();
     const uint16_t conn = s_live.conn;
@@ -1060,55 +1053,10 @@ static void rejoin_after_module_restart(void)
     if (!go) {
         return;
     }
-    log_info(TAG, "module restarted: rejoining the configured Wi-Fi network");
+    log_info(TAG, "%s", msg);
     do_connect();                              /* clears s_connecting when it finishes */
 }
 
-/* Worker only. Decides, every pass, whether the default network may be joined. */
-static void default_service(uint32_t now)
-{
-    if (!s_ready || !s_load_done) {
-        return;                                /* wait for the module and for the Flash load */
-    }
-    if (s_stored || s_user_touched) {
-        if (!s_default_logged) {
-            s_default_logged = true;
-            log_debug(TAG, "default Wi-Fi not used (stored=%d, app_or_library_request=%d)",
-                      (int)s_stored, (int)s_user_touched);
-        }
-        return;
-    }
-    if (WIFI_SSID_DEFAULT[0] == '\0') {
-        return;                                /* no default compiled in */
-    }
-    if (strlen(WIFI_SSID_DEFAULT) > ST67_SWITCH_SSID_MAX_LEN ||
-        strlen(WIFI_PASSWORD_DEFAULT) > ST67_SWITCH_PASSWORD_MAX_LEN) {
-        if (!s_default_logged) {
-            s_default_logged = true;
-            log_warn(TAG, "default Wi-Fi refused: SSID > %u or password > %u characters",
-                     (unsigned)ST67_SWITCH_SSID_MAX_LEN, (unsigned)ST67_SWITCH_PASSWORD_MAX_LEN);
-        }
-        return;
-    }
-    if (s_cmd != 0U || s_connecting || s_scan_state == PLC_WIFI_SCAN_SCANNING) {
-        return;                                /* the App is busy with it */
-    }
-    if (s_default_next_ms != 0U && !time_reached(now, s_default_next_ms)) {
-        return;
-    }
-
-    taskENTER_CRITICAL();
-    const uint16_t conn = s_live.conn;
-    taskEXIT_CRITICAL();
-    if (conn == PLC_WIFI_CONN_CONNECTING || conn == PLC_WIFI_CONN_CONNECTED ||
-        conn == PLC_WIFI_CONN_GOT_IP) {
-        return;                                /* already joined (or joining): leave it */
-    }
-
-    default_connect();
-    s_default_next_ms = now_ms() + SPLC_HOST_WIFI_DEFAULT_RETRY_MS;
-    if (s_default_next_ms == 0U) { s_default_next_ms = 1U; }
-}
 
 #if SPLC_HOST_WIFI_SMART_RESET
 /* Smart-reconnect state, worker only. See SPLC_HOST_WIFI_SMART_RESET. */
@@ -1184,8 +1132,7 @@ static void smart_note_failure(void)
 #if SPLC_HOST_WIFI_RECONNECT
 /* Worker only, from the idle link check, right after refresh_link(). Brings the App's network
  * back when it is lost. Does nothing while the App does not want the link (s_want_link), while
- * a connect / scan / command is running, or while DHCP is still being waited for. The default
- * network is left to default_service(). */
+ * a connect / scan / command is running, or while DHCP is still being waited for. */
 static void reconnect_check(uint32_t now)
 {
     if (s_recon_rearm) {                       /* a new CONNECT from the App: start from scratch */
@@ -1344,6 +1291,7 @@ void splc_wifi_port_service(uint32_t wait_ms)
 
     if ((cmds & CMD_DISCONNECT) != 0U) { do_disconnect(); }
     if ((cmds & CMD_CONNECT) != 0U)    { do_connect(); }
+    if ((cmds & CMD_RELINK) != 0U)     { do_relink(); }
     if ((cmds & CMD_SCAN) != 0U)       { do_scan(); }
     if ((cmds & CMD_REFRESH) != 0U && !s_connecting) { refresh_link(); }
 
@@ -1375,9 +1323,8 @@ void splc_wifi_port_service(uint32_t wait_ms)
 
     if (s_rejoin_pending) {
         s_rejoin_pending = false;
-        rejoin_after_module_restart();
+        join_configured("module restarted: rejoining the configured Wi-Fi network");
     }
-    default_service(now);
 
     /* Idle: re-read the link now and then so a dropped link shows up in the log. */
     if (!s_connecting && s_scan_state != PLC_WIFI_SCAN_SCANNING &&

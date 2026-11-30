@@ -119,6 +119,10 @@ static bool convert_app(const splc_mqtt_broker_t *b, st67_mqtt_config_t *c)
                  (unsigned)ST67_MQTT_HOST_MAX, (unsigned)ST67_MQTT_CRED_MAX);
         return false;
     }
+    if (b->port == 0U) {                 /* no default port (1883 / 8883): the App must set it */
+        log_warn(TAG, "App broker has no port: MQTT stays off");
+        return false;
+    }
     if (b->version != 0U) {
         log_warn(TAG, "App broker asks for MQTT 5.0: the module speaks 3.1.1 only, continuing with 3.1.1");
     }
@@ -137,8 +141,7 @@ static bool convert_app(const splc_mqtt_broker_t *b, st67_mqtt_config_t *c)
                  (b->ignore_hostname && b->allow_self_signed) ? " and to " : "",
                  b->allow_self_signed ? "allow a self-signed certificate" : "");
     }
-    c->port          = (b->port != 0U) ? b->port
-                                       : (c->use_tls ? 8883U : (uint16_t)BROKER_DEFAULT_PORT);
+    c->port          = b->port;
     c->keepalive_sec = b->keepalive_sec;
     c->clean_session = b->clean_session;
     return true;

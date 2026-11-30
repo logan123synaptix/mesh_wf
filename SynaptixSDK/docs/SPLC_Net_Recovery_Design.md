@@ -1,8 +1,8 @@
 # Cơ chế tự phục hồi mạng (Wi-Fi + MQTT) của board wifi_io
 
-Trạng thái tài liệu: **THIẾT KẾ, chưa có code, chưa chạy trên board.**
+Trạng thái tài liệu: **ĐÃ VIẾT CODE (xem mục 10), CHƯA biên dịch, CHƯA chạy trên board.**
 Ngày: 30/11/2026.
-Đặt tại: `mesh_wf\docs\SPLC_Net_Recovery_Design.md` (thư mục `docs` chưa tồn tại trong repo `mesh_wf`, cần tạo).
+Đặt tại: `mesh_wf\SynaptixSDK\docs\SPLC_Net_Recovery_Design.md`.
 
 Căn cứ đọc code (repo public, đã clone lại trong phiên này):
 
@@ -90,7 +90,7 @@ Các mục sau do người dùng đã đồng ý rõ.
 
 - Q1. **Đã chốt** (phương án A): reset cả board sau 10 phút cũng áp điều kiện scan, xem D14.
 - Q2. SSID tại xưởng có bị **ẩn** không? SSID ẩn không hiện trong scan, nên điều kiện D10 và D14 sẽ chặn cả việc phục hồi. Cần xác nhận.
-- Q3. **Hệ quả của phương án A [Suy luận từ thiết kế, chưa kiểm]:** nếu Wi-Fi vẫn tốt nhưng **broker MQTT không tới được** (broker tắt hoặc đường ra internet hỏng), scan vẫn thấy SSID, nên điều kiện D14 thoả và board vẫn bị reset cứ mỗi 10 phút, dù reset không giúp được gì. Thiết kế hiện chưa phân biệt "module hỏng" với "broker không tới được". Cần quyết định cách xử lý.
+- Q3. **Đã xử lý trong code (sx_mqtt.c, commit 9e01bcf): reset cả board chỉ khi MQTT mất > 10 phút VÀ module không trả lời (query thất bại, hoặc Wi-Fi worker báo module im). Module trả lời bình thường mà MQTT không lên coi là sự cố broker/mạng, không reset. Đây là phương án thay thế D14 (không dùng scan). Nhược điểm: không cứu được module báo "đã kết nối" giả. [Phân tích gốc:] Hệ quả của phương án A [Suy luận từ thiết kế, chưa kiểm]:** nếu Wi-Fi vẫn tốt nhưng **broker MQTT không tới được** (broker tắt hoặc đường ra internet hỏng), scan vẫn thấy SSID, nên điều kiện D14 thoả và board vẫn bị reset cứ mỗi 10 phút, dù reset không giúp được gì. Thiết kế hiện chưa phân biệt "module hỏng" với "broker không tới được". Cần quyết định cách xử lý.
 
 ## 6. Thang xử lý (tổng hợp)
 
@@ -152,3 +152,21 @@ Nguyên tắc: không ghi "chạy được" cho đến khi có log board.
 - Cải thiện sóng Wi-Fi (anten ngoài, đưa AP gần hơn). Đây vẫn là cách chữa gốc hiệu quả hơn mọi cơ chế phần mềm.
 - Thay đổi layout khối MQTT hay nâng payload lên 500 ký tự (tài liệu riêng).
 - Lệnh cũ chạy muộn sau khi mất mạng: board kết nối với `clean=1` nên lệnh gửi lúc mất mạng bị mất, server nên chờ phản hồi và tự gửi lại kèm thời hạn.
+## 10. Trạng thái code (30/11/2026)
+
+Chưa biên dịch ARM, chưa chạy trên board. Mục dưới là **đã viết**, không phải **đã chạy được**.
+
+| Quyết định | Nơi thực hiện | Ghi chú |
+|---|---|---|
+| D1 (bỏ Wi-Fi mặc định) | `splc_wifi_port.c`, `app_config.h` | Xoá `default_connect`/`default_service`, thông tin `HVC_wifi6` khỏi mã nguồn. Broker mặc định đã bỏ từ commit 9e01bcf |
+| D1 (bỏ port mặc định) | `sx_mqtt.c` `convert_app` | Port = 0 thì MQTT tắt (log 1 dòng cảnh báo), không còn 1883/8883 tự điền |
+| D2 | như D1 | Board chưa cấu hình: chỉ báo CONNECTING (chưa có trạng thái "chưa cấu hình" riêng cho đèn LINK) |
+| D5-D8, D11-D13 | `sx_mqtt.c` (commit 9e01bcf) | Đã có từ trước, chưa sửa trong lượt này |
+| D8 relink | `splc_wifi_port_relink()` + `CMD_RELINK` | Ngắt Wi-Fi rồi `join_configured()`. Không chặn, chạy ở worker ST67 |
+| D9 | `sx_mqtt.c` (dead streak 6 -> reset module) | Không thêm code riêng |
+| D10 | logic smart-reset có sẵn trong `splc_wifi_port.c` | **Lệch thiết kế:** quyết định theo lý do module báo (SSID/mật khẩu thì không reset), không dùng scan |
+| D14 | `sx_mqtt.c` `board_check` + `host_board_reset()` trong `splc_port.c` | Chỉ reset khi module im (xem Q3). Dùng `NVIC_SystemReset()`; boot sau đó log `SOFT=1` |
+| `module_unresponsive` | `splc_wifi_port_module_unresponsive()` | Cờ đặt bởi probe `get_mac` thất bại hoặc soft reset thất bại |
+| Đăng ký hook | `splc_port.c`, `splc_host_start()` | Gọi `sx_mqtt_set_recovery_ops()` trước khi tạo task |
+
+Chưa làm: P3 (backoff 1..15 s), P4 (keepalive), kiểm tra P5 (ngõ ra cửa cuốn khi reset), Q2 (SSID ẩn).
