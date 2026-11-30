@@ -6,9 +6,10 @@
  * functions are called synchronously from the ENGINE task (the only task allowed to touch
  * SimplePLC Flash), so there is no lock here.
  *
- * Flash: ONE 8 KB sector, two sectors below SimplePLC's data region
- *   (SPLC_FLASH_DATA_BASE_ADDR - 2 sectors). The sector right below the data region belongs
- *   to st67_cert_store (MQTT TLS certificates), so it is left alone. Override the address with
+ * Flash: ONE 8 KB sector, the one directly below the MQTT certificate sector
+ *   (SPLC_FLASH_CERT_ADDR - 1 sector; flash layout v2). The cert sector belongs to
+ *   st67_cert_store (MQTT TLS certificates), so it is left alone. TEMPORARY: Wi-Fi is
+ *   meant to move into the Rule + config region; this file is removed after that works. Override the address with
  *   -DMESHWF_WIFI_STORE_ADDR=0x... if needed (must be 8 KB aligned, in bank 2).
  *
  * Format: the sector is a log of 160-byte slots (51 per sector). A save programs the next
@@ -41,7 +42,7 @@ static const char *TAG = "WIFI_STORE";
 #define SECTOR_SIZE   ((uint32_t)SPLC_FLASH_SECTOR_SIZE)
 
 #ifndef MESHWF_WIFI_STORE_ADDR
-#define MESHWF_WIFI_STORE_ADDR   ((uint32_t)(SPLC_FLASH_DATA_BASE_ADDR - 2U * SPLC_FLASH_SECTOR_SIZE))
+#define MESHWF_WIFI_STORE_ADDR   ((uint32_t)(SPLC_FLASH_CERT_ADDR - SPLC_FLASH_SECTOR_SIZE))
 #endif
 
 _Static_assert(MESHWF_WIFI_STORE_ADDR % SPLC_FLASH_SECTOR_SIZE == 0U,

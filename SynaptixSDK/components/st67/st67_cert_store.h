@@ -6,8 +6,8 @@
  *
  * ONE 8 KB Flash sector holds the three PEM certificates the module needs:
  *   1 Root CA, 2 client certificate, 3 client private key.
- * The sector sits directly below SimplePLC's data region (SPLC_FLASH_DATA_BASE_ADDR - 8 KB)
- * and is NOT touched by the Rule Table / Retain code.
+ * The sector is SPLC_FLASH_CERT_ADDR (flash layout v2: directly below the Retain region)
+ * and is NOT touched by the Rule / Payload / Retain code.
  *
  * Layout: an append-only log of records, each a multiple of 16 B (STM32H5 programs 16 B
  * quad-words, each quad-word only ONCE between two erases):

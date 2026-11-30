@@ -13,10 +13,15 @@
 #define SPLC_BOARD                    SPLC_BOARD_WIFI_IO
 
 /* Chip Flash size in KB. ASSUMED STM32H523CC = 256 (same as the Zigbee-IO
- * board). NOTE: STM32H523xx_FLASH.ld declares 512 KB; the Rule A/B + Retain
- * sectors are the last 5 sectors of SPLC_FLASH_SIZE_KB, so this MUST be the
- * real chip size. */
+ * board). The SPLC data sectors (Rule A/B, Payload and backup, Retain, cert) are laid
+ * out downwards from its end, so this MUST be the real chip size, and the linker
+ * FLASH LENGTH must stay <= SPLC_FLASH_DATA_LOW_ADDR - FLASH_BASE (see
+ * splc_flash_define.h). */
 #define SPLC_FLASH_SIZE_KB            256
+
+/* Retain: periodic snapshot of the retained tags every 10 minutes (library default is
+ * 5 min). One erase of the 54-page log sector per ~54 saves. */
+#define RETAIN_SNAPSHOT_PERIOD_MS     (10U*60U*1000U)
 
 /* FreeRTOS: SynaptixSDK/ports/splc_port creates the one engine task. */
 #define SX_OS_USE_FREERTOS            1

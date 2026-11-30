@@ -39,11 +39,13 @@
 #ifndef SX_MQTT_TOPIC_MAX
 #define SX_MQTT_TOPIC_MAX        96U
 #endif
+/* Wait between two connect attempts: MIN, doubling after each failure up to MAX, plus a random
+ * 0..25 % (jitter) so several boards do not retry in the same instant (design P3). */
 #ifndef SX_MQTT_BACKOFF_MIN_MS
-#define SX_MQTT_BACKOFF_MIN_MS   5000U
+#define SX_MQTT_BACKOFF_MIN_MS   1000U
 #endif
 #ifndef SX_MQTT_BACKOFF_MAX_MS
-#define SX_MQTT_BACKOFF_MAX_MS   60000U
+#define SX_MQTT_BACKOFF_MAX_MS   15000U
 #endif
 #ifndef SX_MQTT_CONNECT_TIMEOUT_MS
 #define SX_MQTT_CONNECT_TIMEOUT_MS 15000U

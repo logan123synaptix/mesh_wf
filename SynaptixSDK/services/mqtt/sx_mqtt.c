@@ -683,6 +683,15 @@ static void sub_apply(uint32_t now_ms)
 }
 #endif /* SPLC_MQTT_SUB_ENABLE */
 
+/* Random extra wait, 0..25 % of `base` (jitter). Small LCG mixed with the tick count: not a secret,
+ * only meant to spread retries. */
+static uint32_t backoff_jitter(uint32_t base)
+{
+    static uint32_t x = 2463534242U;
+    x = x * 1664525U + 1013904223U + (uint32_t)xTaskGetTickCount();
+    return (x >> 8) % (base / 4U + 1U);
+}
+
 static void go_down(uint32_t now_ms, uint16_t err, bool backoff)
 {
     s_pub_fail_streak = 0U;              /* the session is gone: its publish failures no longer count */
@@ -695,8 +704,9 @@ static void go_down(uint32_t now_ms, uint16_t err, bool backoff)
     queue_clear();
     if (backoff) {
         s_state       = S_BACKOFF;
-        s_next_try_ms = now_ms + s_backoff_ms;
-        log_warn(TAG, "MQTT down (error %u), retry in %u ms", (unsigned)err, (unsigned)s_backoff_ms);
+        const uint32_t wait_ms = s_backoff_ms + backoff_jitter(s_backoff_ms);
+        s_next_try_ms = now_ms + wait_ms;
+        log_warn(TAG, "MQTT down (error %u), retry in %u ms", (unsigned)err, (unsigned)wait_ms);
         s_backoff_ms = (s_backoff_ms * 2U > SX_MQTT_BACKOFF_MAX_MS) ? SX_MQTT_BACKOFF_MAX_MS
                                                                     : (s_backoff_ms * 2U);
     } else {

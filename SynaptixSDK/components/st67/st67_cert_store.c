@@ -19,9 +19,10 @@ static const char *TAG = "ST67_CERT";
 
 #define SECTOR_SIZE   ((uint32_t)SPLC_FLASH_SECTOR_SIZE)
 
-/* The sector right below SimplePLC's data region (Retain + Rule Table A/B). */
+/* The MQTT certificate sector of SimplePLC's flash layout v2: one fixed sector right
+ * below the Retain region (see splc_flash_define.h). The address is owned by the library. */
 #ifndef ST67_CERT_BASE_ADDR
-#define ST67_CERT_BASE_ADDR   ((uint32_t)(SPLC_FLASH_DATA_BASE_ADDR - SPLC_FLASH_SECTOR_SIZE))
+#define ST67_CERT_BASE_ADDR   ((uint32_t)(SPLC_FLASH_CERT_ADDR))
 #endif
 
 #ifndef __cplusplus
