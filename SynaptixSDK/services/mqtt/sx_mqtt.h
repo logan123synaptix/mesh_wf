@@ -7,8 +7,8 @@
  * client (decision 31). This service is the "host" of that contract:
  *   - registers the publish callback (non-blocking: copies into a small static queue),
  *   - tells the library which broker connection is live (splc_mqtt_set_status),
- *   - reads the broker the App wrote (splc_mqtt_get_broker); before the App configured one
- *     it uses the defaults of app/app_config.h,
+ *   - reads the broker the App wrote (splc_mqtt_get_broker); until the App has configured one
+ *     (or when its configuration cannot be applied) MQTT stays OFF: there is no default broker,
  *   - connects, reconnects with backoff and sends from the ST67 task.
  *
  * Subscribe (SPLC_MQTT_SUB_ENABLE): the pump copies the topics the library wants (it may only
@@ -62,6 +62,20 @@
 #define SX_MQTT_SUB_RETRY_MS     5000U    /* wait before a failed (un)subscribe is tried again */
 #endif
 
+/* Recovery hooks the host registers (docs/SPLC_Net_Recovery_Design.md). All optional (NULL = the step
+ * is only logged). They are called from the ST67 task.
+ *   wifi_relink          ask the Wi-Fi worker to drop the link and join again. true = accepted.
+ *                        Must not block.
+ *   board_reset          last resort, resets the whole board. Called only when the module has not
+ *                        answered for SX_MQTT_BOARD_RESET_AFTER_MS while MQTT was down.
+ *   module_unresponsive  true while the Wi-Fi port itself sees the ST67 not answering (covers the
+ *                        case where there is no IP, so MQTT cannot ask the module). */
+typedef struct {
+    bool (*wifi_relink)(const char *why);
+    void (*board_reset)(const char *why);
+    bool (*module_unresponsive)(void);
+} sx_mqtt_recovery_ops_t;
+
 #if SPLC_MQTT_ENABLE
 
 #ifdef __cplusplus
@@ -86,6 +100,9 @@ bool sx_mqtt_has_error(void);
 /* Facade lifecycle hook (module reset): only sets a flag. */
 void sx_mqtt_notify_module_reset(void);
 
+/* Any task, once at start-up (the structure is copied). */
+void sx_mqtt_set_recovery_ops(const sx_mqtt_recovery_ops_t *ops);
+
 #ifdef __cplusplus
 }
 #endif
@@ -97,6 +114,7 @@ static inline void sx_mqtt_pump(uint32_t now_ms) { (void)now_ms; }
 static inline void sx_mqtt_service(uint32_t now_ms, bool link_up) { (void)now_ms; (void)link_up; }
 static inline bool sx_mqtt_has_error(void) { return false; }
 static inline void sx_mqtt_notify_module_reset(void) {}
+static inline void sx_mqtt_set_recovery_ops(const sx_mqtt_recovery_ops_t *ops) { (void)ops; }
 
 #endif /* SPLC_MQTT_ENABLE */
 

@@ -88,7 +88,7 @@ static void queue_clear(void)           /* ST67 task: data from a dead session i
 
 typedef struct {
     bool               valid;
-    bool               from_app;        /* false = the defaults of app_config.h */
+    bool               from_app;        /* always true now: there is no default broker */
     uint32_t           generation;      /* of the library config this was built for */
     uint32_t           seq;             /* changes whenever the target connection changes */
     st67_mqtt_config_t cfg;
@@ -102,30 +102,20 @@ static volatile uint32_t s_conn_generation;
 static volatile uint16_t s_last_error;
 static volatile bool     s_conn_tls;        /* the live session runs over TLS */
 
-static void fill_default(st67_mqtt_config_t *c)
-{
-    memset(c, 0, sizeof(*c));
-    strncpy(c->host, BROKER_DEFAULT_HOST, ST67_MQTT_HOST_MAX);
-    strncpy(c->client_id, BROKER_DEFAULT_DEVICEID, ST67_MQTT_CRED_MAX);
-    c->port          = (uint16_t)BROKER_DEFAULT_PORT;
-    c->keepalive_sec = 60U;
-    c->clean_session = true;
-}
-
 /* App broker -> module config. false = cannot be applied (reason logged); the caller then
- * keeps the default broker, like the gateway does. */
+ * leaves MQTT off (there is no default broker). */
 static bool convert_app(const splc_mqtt_broker_t *b, st67_mqtt_config_t *c)
 {
 #if !SPLC_MQTT_TLS_CERT_ENABLE
     if (b->use_tls) {
-        log_warn(TAG, "App broker asks for TLS: SPLC_MQTT_TLS_CERT_ENABLE is 0, using the default broker");
+        log_warn(TAG, "App broker asks for TLS: SPLC_MQTT_TLS_CERT_ENABLE is 0, MQTT stays off");
         return false;
     }
 #endif
     if (strlen(b->host) > ST67_MQTT_HOST_MAX || strlen(b->client_id) > ST67_MQTT_CRED_MAX ||
         strlen(b->username) > ST67_MQTT_CRED_MAX || strlen(b->password) > ST67_MQTT_CRED_MAX) {
         log_warn(TAG, "App broker strings exceed the module limits (host %u, others %u): "
-                      "using the default broker",
+                      "MQTT stays off",
                  (unsigned)ST67_MQTT_HOST_MAX, (unsigned)ST67_MQTT_CRED_MAX);
         return false;
     }
@@ -440,13 +430,13 @@ void sx_mqtt_pump(uint32_t now_ms)
 #endif
     if (!s_have_last || app != s_last_app || gen != s_last_gen || cert_changed) {
         st67_mqtt_config_t cfg;
+        memset(&cfg, 0, sizeof(cfg));
         const bool use_app = app && convert_app(&b, &cfg);
-        if (!use_app) {
-            fill_default(&cfg);
+        if (use_app) {
+            apply_will(&b, &cfg);
         }
-        apply_will(&b, &cfg);               /* the Will goes with either broker */
 #if SPLC_MQTT_TLS_CERT_ENABLE
-        s_last_use_tls = cfg.use_tls;
+        s_last_use_tls = use_app && cfg.use_tls;
 #endif
         s_have_last = true;
         s_last_app  = app;
@@ -458,12 +448,17 @@ void sx_mqtt_pump(uint32_t now_ms)
         s_box.from_app   = use_app;
         s_box.generation = gen;
         s_box.seq        = s_seq;
-        s_box.valid      = true;
+        s_box.valid      = use_app;     /* no default broker: without a usable App broker MQTT stays off */
         taskEXIT_CRITICAL();
 
-        log_info(TAG, "target broker %s:%u (%s%s%s), generation %u", cfg.host, (unsigned)cfg.port,
-                 use_app ? "from App" : "default", cfg.use_tls ? (cfg.use_mtls ? ", mTLS" : ", TLS") : "",
-                 cfg.will_enabled ? ", Last Will" : "", (unsigned)gen);
+        if (use_app) {
+            log_info(TAG, "target broker %s:%u (from App%s%s), generation %u", cfg.host, (unsigned)cfg.port,
+                     cfg.use_tls ? (cfg.use_mtls ? ", mTLS" : ", TLS") : "",
+                     cfg.will_enabled ? ", Last Will" : "", (unsigned)gen);
+        } else {
+            log_warn(TAG, "no usable App broker (generation %u): MQTT stays off, there is no default broker",
+                     (unsigned)gen);
+        }
     }
 
 #if SPLC_MQTT_SUB_ENABLE
@@ -495,40 +490,91 @@ static uint32_t s_conn_seq;
 static uint32_t s_try_seq;             /* box.seq of the last connection attempt */
 static uint32_t s_backoff_ms = SX_MQTT_BACKOFF_MIN_MS;
 
-/* While connected, ask the module every SX_MQTT_SESSION_CHECK_MS whether its MQTT session is
- * still up. The host otherwise learns of a lost session only from a DISCONNECTED event; when the
- * module drops it silently, publishes keep returning OK and nothing reaches the broker.
- * 0 = no check (old behaviour). */
+/* ---- Session supervisor (docs/SPLC_Net_Recovery_Design.md, D4..D14) --------------------------
+ * Every SX_MQTT_SESSION_CHECK_MS, in EVERY state, ask the module about its MQTT session (the module
+ * itself, not the host flag, which only follows DISCONNECTED events). 0 = no check (old behaviour).
+ *   - the state cannot be read: ask once more after SX_MQTT_QUERY_RETRY_MS; still no answer = the module
+ *     is hung -> restart it (module_reset);
+ *   - the module says "no session" or a connect fails because of the module: count it (s_dead_streak).
+ *     3 in a row -> Wi-Fi relink, 6 -> restart the module. Each step is rate limited.
+ *   - the module restart: at least SX_MQTT_RESET_GAP_MS apart, SX_MQTT_RESET_GAP_LONG_MS once
+ *     SX_MQTT_RESET_STREAK_LONG restarts did not bring a STABLE session (SX_MQTT_STABLE_CLEAR_MS);
+ *     nothing is checked for SX_MQTT_SETTLE_AFTER_RESET_MS after a restart.
+ *   - the whole board is reset only if MQTT has been down for SX_MQTT_BOARD_RESET_AFTER_MS AND the
+ *     module does not answer. A module that answers while MQTT is down means broker / network:
+ *     a reset cannot help, so none is done. */
 #ifndef SX_MQTT_SESSION_CHECK_MS
-#define SX_MQTT_SESSION_CHECK_MS 5000U
+#define SX_MQTT_SESSION_CHECK_MS        3000U
 #endif
+#ifndef SX_MQTT_QUERY_ATTEMPTS
+#define SX_MQTT_QUERY_ATTEMPTS          2U
+#endif
+#ifndef SX_MQTT_QUERY_RETRY_MS
+#define SX_MQTT_QUERY_RETRY_MS          2000U
+#endif
+#ifndef SX_MQTT_DEAD_STREAK_RELINK
+#define SX_MQTT_DEAD_STREAK_RELINK      3U
+#endif
+#ifndef SX_MQTT_DEAD_STREAK_RESET
+#define SX_MQTT_DEAD_STREAK_RESET       6U
+#endif
+#ifndef SX_MQTT_RELINK_GAP_MS
+#define SX_MQTT_RELINK_GAP_MS           60000U
+#endif
+#ifndef SX_MQTT_SETTLE_AFTER_RESET_MS
+#define SX_MQTT_SETTLE_AFTER_RESET_MS   20000U
+#endif
+#ifndef SX_MQTT_RESET_GAP_MS
+#define SX_MQTT_RESET_GAP_MS            30000U
+#endif
+#ifndef SX_MQTT_RESET_GAP_LONG_MS
+#define SX_MQTT_RESET_GAP_LONG_MS       300000U
+#endif
+#ifndef SX_MQTT_RESET_STREAK_LONG
+#define SX_MQTT_RESET_STREAK_LONG       3U
+#endif
+#ifndef SX_MQTT_STABLE_CLEAR_MS
+#define SX_MQTT_STABLE_CLEAR_MS         120000U
+#endif
+#ifndef SX_MQTT_BOARD_RESET_AFTER_MS
+#define SX_MQTT_BOARD_RESET_AFTER_MS    600000U
+#endif
+
 static uint32_t s_next_check_ms;
 static uint32_t s_next_try_ms;
 static bool     s_hello_pending;
 static volatile bool s_module_reset;
 
-/* Last-resort recovery. The module keeps its MQTT client across an MCU reset; if connecting keeps
- * failing, ONE soft reset of the module clears what it still holds. It is HEAVY (Wi-Fi, Modbus TCP
- * and MQTT drop for several seconds), so it is armed once: after it ran it arms again only when an
- * MQTT connection succeeded. An unreachable broker therefore costs ONE reset, not one per retry.
- * Only module failures (vendor error / timeout) count, not a refused configuration or certificate. */
-#ifndef SX_MQTT_RECOVER_AFTER_FAILS
-#define SX_MQTT_RECOVER_AFTER_FAILS 3U
-#endif
-static uint8_t  s_fail_streak;
-static uint32_t s_streak_seq;
+static uint32_t s_streak_seq;            /* target the failure counters belong to */
+static uint8_t  s_q_fails;               /* session-state reads in a row that got no answer */
+static uint8_t  s_dead_streak;           /* session lost / connect failed because of the module, in a row */
+static bool     s_have_reset;            /* a module restart ran since boot */
+static uint32_t s_last_reset_ms;         /* ... and finished at this time */
+static uint8_t  s_reset_streak;          /* restarts since MQTT was last stable */
+static bool     s_have_relink;
+static uint32_t s_relink_next_ms;
+static uint32_t s_conn_since_ms;         /* the current session was established at this time */
+static bool     s_down_valid;            /* MQTT has been down since s_down_since_ms */
+static uint32_t s_down_since_ms;
+static bool     s_module_silent;         /* the last probe of the module got no answer */
+static sx_mqtt_recovery_ops_t s_ops;
+
+void sx_mqtt_set_recovery_ops(const sx_mqtt_recovery_ops_t *ops)
+{
+    if (ops != NULL) {
+        s_ops = *ops;
+    } else {
+        memset(&s_ops, 0, sizeof(s_ops));
+    }
+}
 
 /* Publish failures in a row on a LIVE session: the module still reports "connected" but publishes
- * keep failing. After this many (0 = feature off) the session is dropped and re-opened through the
- * normal reconnect path. If the reconnect then fails SX_MQTT_RECOVER_AFTER_FAILS times, the
- * existing one-shot module restart (maybe_recover_module) takes over -- this feature never
- * restarts the module itself. Only module failures count (vendor error / timeout); a refused
- * argument (topic/payload too long) cannot be cured by reconnecting. */
+ * keep failing. After this many (0 = feature off) the session is dropped and re-opened. The design
+ * (D4) drops this check: the session supervisor above covers it, so it is OFF by default. */
 #ifndef SX_MQTT_PUBLISH_FAILS_RECONNECT
-#define SX_MQTT_PUBLISH_FAILS_RECONNECT 3U
+#define SX_MQTT_PUBLISH_FAILS_RECONNECT 0U
 #endif
 static uint8_t  s_pub_fail_streak;
-static bool     s_recover_armed = true;
 
 void sx_mqtt_notify_module_reset(void)
 {
@@ -663,19 +709,167 @@ static bool box_snapshot(box_t *out)
     return out->valid;
 }
 
-/* ST67 task, right after a failed attempt. */
-static void maybe_recover_module(void)
+static uint32_t tick_ms(void)
 {
-    if (!s_recover_armed || s_fail_streak < SX_MQTT_RECOVER_AFTER_FAILS) {
+    return (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+}
+
+/* Nothing is checked for a while after a module restart: it is still coming back. */
+static bool settled(uint32_t now_ms)
+{
+    return !s_have_reset || (uint32_t)(now_ms - s_last_reset_ms) >= SX_MQTT_SETTLE_AFTER_RESET_MS;
+}
+
+/* ST67 task. Restarts the module (Wi-Fi, Modbus TCP and MQTT drop for several seconds) unless the
+ * last restart is too recent. true = it ran. */
+static bool module_reset(uint32_t now_ms, const char *why)
+{
+    if (s_have_reset) {
+        const uint32_t gap = (s_reset_streak >= SX_MQTT_RESET_STREAK_LONG) ? SX_MQTT_RESET_GAP_LONG_MS
+                                                                            : SX_MQTT_RESET_GAP_MS;
+        if ((int32_t)(now_ms - (s_last_reset_ms + gap)) < 0) {
+            log_warn(TAG, "%s: module restart postponed (minimum gap %u s, %u restarts since MQTT was last stable)",
+                     why, (unsigned)(gap / 1000U), (unsigned)s_reset_streak);
+            return false;
+        }
+    }
+    log_warn(TAG, "%s: restarting the module (restart %u since MQTT was last stable)", why,
+             (unsigned)s_reset_streak + 1U);
+    if (st67_mqtt_recover_module() == ST67_MQTT_ERR_BUSY) {
+        return false;                    /* nothing happened */
+    }
+    s_have_reset    = true;              /* it ran (or failed): the gap applies either way */
+    s_last_reset_ms = tick_ms();
+    if (s_reset_streak < 255U) {
+        s_reset_streak++;
+    }
+    s_q_fails     = 0U;
+    s_dead_streak = 0U;
+    return true;
+}
+
+/* ST67 task. Asks the Wi-Fi worker to drop the link and join again (through the registered hook). */
+static void relink_wifi(uint32_t now_ms, const char *why)
+{
+    if (s_have_relink && (int32_t)(now_ms - s_relink_next_ms) < 0) {
+        log_warn(TAG, "%s: Wi-Fi relink postponed (minimum gap %u s)", why, (unsigned)(SX_MQTT_RELINK_GAP_MS / 1000U));
         return;
     }
-    log_warn(TAG, "%u connect failures in a row: restarting the module once (Wi-Fi and Modbus TCP "
-                  "drop for a few seconds)", (unsigned)s_fail_streak);
-    if (st67_mqtt_recover_module() == ST67_MQTT_ERR_BUSY) {
-        return;                          /* nothing happened: still armed */
+    if (s_ops.wifi_relink == NULL) {
+        log_warn(TAG, "%s: no Wi-Fi relink hook registered, nothing done", why);
+        return;
     }
-    s_recover_armed = false;             /* ran (or failed): not again until a connection succeeds */
-    s_fail_streak   = 0U;
+    log_warn(TAG, "%s: asking the Wi-Fi worker to drop the link and join again", why);
+    if (s_ops.wifi_relink(why)) {
+        s_have_relink    = true;
+        s_relink_next_ms = now_ms + SX_MQTT_RELINK_GAP_MS;
+    }
+}
+
+/* One more failure of the MQTT session that points at the link or the module. */
+static void dead_note(uint32_t now_ms, const char *why)
+{
+    if (s_dead_streak < 255U) {
+        s_dead_streak++;
+    }
+    log_debug(TAG, "dead streak %u (relink at %u, restart at %u)", (unsigned)s_dead_streak,
+              (unsigned)SX_MQTT_DEAD_STREAK_RELINK, (unsigned)SX_MQTT_DEAD_STREAK_RESET);
+    if (s_dead_streak == SX_MQTT_DEAD_STREAK_RELINK) {
+        relink_wifi(now_ms, why);
+    } else if (s_dead_streak >= SX_MQTT_DEAD_STREAK_RESET) {
+        (void)module_reset(now_ms, why); /* refused (too recent): the streak stays, asked again at the next failure */
+    }
+}
+
+/* ST67 task. Asks the module about its MQTT session in EVERY state, so a hung module is found whether
+ * or not a session was up. Returns true when it brought a live session down (the caller leaves the pass). */
+static bool session_probe(uint32_t now_ms)
+{
+#if SX_MQTT_SESSION_CHECK_MS != 0U
+    if ((int32_t)(now_ms - s_next_check_ms) < 0 || !settled(now_ms)) {
+        return false;
+    }
+    bool     alive     = true;
+    uint32_t mod_state = 0U;
+    const st67_mqtt_status_t q = st67_mqtt_query_session(&alive, &mod_state);
+
+    if (q == ST67_MQTT_OK) {             /* the module answered: it is alive */
+        s_next_check_ms = now_ms + SX_MQTT_SESSION_CHECK_MS;
+        s_q_fails       = 0U;
+        s_module_silent = false;
+        if (s_state != S_CONNECTED) {
+            return false;
+        }
+        if (alive) {
+            s_dead_streak = 0U;
+            log_debug(TAG, "session check: module state %u (connected)", (unsigned)mod_state);
+            return false;
+        }
+        log_warn(TAG, "module reports no MQTT session (state %u) but no DISCONNECTED event arrived: "
+                      "marking MQTT down", (unsigned)mod_state);
+        go_down(now_ms, 2U, true);
+        dead_note(now_ms, "module reports no MQTT session");
+        return true;
+    }
+    if (q != ST67_MQTT_ERR_VENDOR && q != ST67_MQTT_ERR_TIMEOUT) {
+        s_next_check_ms = now_ms + SX_MQTT_SESSION_CHECK_MS;   /* not ready / busy: not the module's fault */
+        return false;
+    }
+
+    /* The module did not tell its state. */
+    s_q_fails++;
+    if (s_q_fails < SX_MQTT_QUERY_ATTEMPTS) {
+        log_warn(TAG, "session state not readable (%u/%u): asking again in %u ms", (unsigned)s_q_fails,
+                 (unsigned)SX_MQTT_QUERY_ATTEMPTS, (unsigned)SX_MQTT_QUERY_RETRY_MS);
+        s_next_check_ms = now_ms + SX_MQTT_QUERY_RETRY_MS;
+        return false;
+    }
+    s_q_fails       = 0U;
+    s_next_check_ms = now_ms + SX_MQTT_SESSION_CHECK_MS;
+    s_module_silent = true;
+    log_error(TAG, "the module did not answer %u session queries: it is hung", (unsigned)SX_MQTT_QUERY_ATTEMPTS);
+    const bool was_up = (s_state == S_CONNECTED);
+    if (was_up) {
+        go_down(now_ms, 2U, true);
+    }
+    (void)module_reset(now_ms, "module hung");
+    return was_up;
+#else
+    (void)now_ms;
+    return false;
+#endif
+}
+
+/* ST67 task, every pass. The whole board is reset only after MQTT has been down for
+ * SX_MQTT_BOARD_RESET_AFTER_MS AND the module does not answer. */
+static void board_check(uint32_t now_ms)
+{
+    if (s_state == S_CONNECTED || !s_box.valid) {
+        s_down_valid = false;            /* connected, or no App broker: nothing to supervise */
+        return;
+    }
+    if (!s_down_valid) {
+        s_down_valid    = true;
+        s_down_since_ms = now_ms;
+        return;
+    }
+    if ((uint32_t)(now_ms - s_down_since_ms) < SX_MQTT_BOARD_RESET_AFTER_MS) {
+        return;
+    }
+    const bool silent = s_module_silent || (s_ops.module_unresponsive != NULL && s_ops.module_unresponsive());
+    if (!silent) {
+        return;                          /* the module answers: broker / network, a reset cannot help */
+    }
+    if (s_ops.board_reset == NULL) {
+        log_error(TAG, "MQTT down for %u s and the module does not answer, but no board reset hook is registered",
+                  (unsigned)((now_ms - s_down_since_ms) / 1000U));
+        s_down_since_ms = now_ms;        /* say it again after another period, not on every pass */
+        return;
+    }
+    log_error(TAG, "MQTT down for %u s and the module does not answer: resetting the board",
+              (unsigned)((now_ms - s_down_since_ms) / 1000U));
+    s_down_since_ms = now_ms;
+    s_ops.board_reset("MQTT down, module silent");
 }
 
 static void try_connect(uint32_t now_ms)
@@ -687,23 +881,24 @@ static void try_connect(uint32_t now_ms)
     s_try_seq = box.seq;
     if (box.seq != s_streak_seq) {       /* a new target: failures of the old one do not count */
         s_streak_seq  = box.seq;
-        s_fail_streak = 0U;
+        s_dead_streak = 0U;
     }
     log_info(TAG, "connecting to %s:%u (%s%s)", box.cfg.host, (unsigned)box.cfg.port,
              box.from_app ? "App" : "default", box.cfg.use_tls ? (box.cfg.use_mtls ? ", mTLS" : ", TLS") : "");
 
     const st67_mqtt_status_t r = st67_mqtt_connect(&box.cfg, SX_MQTT_CONNECT_TIMEOUT_MS);
     if (r != ST67_MQTT_OK) {
-        if ((r == ST67_MQTT_ERR_VENDOR || r == ST67_MQTT_ERR_TIMEOUT) && s_fail_streak < 255U) {
-            s_fail_streak++;
-        }
         go_down(now_ms, (r == ST67_MQTT_ERR_TIMEOUT) ? 4U /* TIMEOUT */
                                                      : 2U /* TCP_RESET: vendor gives no detail */, true);
-        maybe_recover_module();
+        if (r == ST67_MQTT_ERR_VENDOR || r == ST67_MQTT_ERR_TIMEOUT) {   /* a refused configuration is not counted */
+            dead_note(now_ms, "MQTT connect failed");
+        }
         return;
     }
-    s_fail_streak     = 0U;
-    s_recover_armed   = true;            /* it worked: a later failure series may use the recovery again */
+    s_dead_streak     = 0U;
+    s_q_fails         = 0U;
+    s_module_silent   = false;
+    s_conn_since_ms   = now_ms;          /* D13: the restart counter clears only after a STABLE session */
     s_conn_seq        = box.seq;
     s_conn_generation = box.generation;
     s_conn_tls        = box.cfg.use_tls;
@@ -826,6 +1021,8 @@ void sx_mqtt_service(uint32_t now_ms, bool link_up)
         s_backoff_ms = SX_MQTT_BACKOFF_MIN_MS;
     }
 
+    board_check(now_ms);
+
     if (!link_up) {
         if (s_state != S_IDLE) {
             go_down(now_ms, 0U, false);  /* no IP: wait, no timer running */
@@ -843,6 +1040,10 @@ void sx_mqtt_service(uint32_t now_ms, bool link_up)
 #if SPLC_MQTT_TLS_CERT_ENABLE
     module_wipe_service(now_ms);
 #endif
+    if (session_probe(now_ms)) {
+        return;
+    }
+
     switch (s_state) {
     case S_IDLE:
         try_connect(now_ms);
@@ -880,22 +1081,11 @@ void sx_mqtt_service(uint32_t now_ms, bool link_up)
             s_backoff_ms = SX_MQTT_BACKOFF_MIN_MS;
             break;
         }
-#if SX_MQTT_SESSION_CHECK_MS != 0U
-        if ((int32_t)(now_ms - s_next_check_ms) >= 0) {
-            s_next_check_ms = now_ms + SX_MQTT_SESSION_CHECK_MS;
-            bool     alive = true;
-            uint32_t mod_state = 0U;
-            if (st67_mqtt_query_session(&alive, &mod_state) == ST67_MQTT_OK) {
-                if (!alive) {
-                    log_warn(TAG, "module reports no MQTT session (state %u) but no DISCONNECTED event "
-                                  "arrived: marking MQTT down", (unsigned)mod_state);
-                    go_down(now_ms, 2U, true);
-                    break;
-                }
-                log_debug(TAG, "session check: module state %u (connected)", (unsigned)mod_state);
-            }
+        if (s_reset_streak != 0U && (uint32_t)(now_ms - s_conn_since_ms) >= SX_MQTT_STABLE_CLEAR_MS) {
+            log_info(TAG, "MQTT stable for %u s: restart counter cleared (%u)", (unsigned)(SX_MQTT_STABLE_CLEAR_MS / 1000U),
+                     (unsigned)s_reset_streak);
+            s_reset_streak = 0U;
         }
-#endif
 #if SPLC_MQTT_SUB_ENABLE
         sub_apply(now_ms);
 #endif
