@@ -36,7 +36,7 @@
 #define PLC_PVD_EMERGENCY_SAVE_ENABLE 1
 
 /* Logging (LPUART1). SPLC_LOG_LEVEL: 0 OFF, 1 ERROR, 2 WARN, 3 INFO, 4 DEBUG. */
-#define SPLC_LOG_LEVEL                3
+#define SPLC_LOG_LEVEL                4
 /* 1 = compile-time filter (config/splc_log.h): log calls above SPLC_LOG_LEVEL are removed with their
  * strings to save Flash, and the level is fixed at build time. 0 = run-time filter only (as before).
  * Does not affect libs/st67w611, which has its own logger. */
@@ -101,6 +101,7 @@
 #define SPLC_WDG_BOOT_GRACE_MS        30000U  /* time until the first sign of life of a channel */
 #define SPLC_WDG_FLASH_GRACE_MS       3000U   /* extra time for the engine task around a Flash erase+write */
 #define SPLC_WDG_ST67_START_GRACE_MS  30000U  /* extra time for st67w611_init()+start() */
+#define SPLC_MQTT_PAYLOAD_MAX         512U
 
 #define SPLC_PULSE_ENABLE             1
 

@@ -117,6 +117,10 @@ static bool convert_app(const splc_mqtt_broker_t *b, st67_mqtt_config_t *c)
         log_warn(TAG, "App broker strings exceed the module limits (host %u, others %u): "
                       "MQTT stays off",
                  (unsigned)ST67_MQTT_HOST_MAX, (unsigned)ST67_MQTT_CRED_MAX);
+        /* Say which field is too long (lengths only: the password itself is never logged). */
+        log_warn(TAG, "lengths: host %u, client_id %u, username %u, password %u",
+                 (unsigned)strlen(b->host), (unsigned)strlen(b->client_id),
+                 (unsigned)strlen(b->username), (unsigned)strlen(b->password));
         return false;
     }
     if (b->port == 0U) {                 /* no default port (1883 / 8883): the App must set it */
@@ -946,7 +950,7 @@ static void send_one(uint32_t now_ms)
     const msg_t *m = &s_q[s_q_tail];     /* not overwritten: the producer sees the slot as used */
     /* DIAG (temporary): if the module path blocks, "publish begin" is the last line printed. */
     const uint32_t pub_t0 = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
-    log_debug(TAG, "publish begin t=%u len=%u", (unsigned)pub_t0, (unsigned)m->len);
+    log_debug(TAG, "publish begin t=%u topic=\"%s\" len=%u", (unsigned)pub_t0, m->topic, (unsigned)m->len);
     const st67_mqtt_status_t r = st67_mqtt_publish(m->topic, m->payload, m->len, m->qos, m->retain);
     const uint32_t pub_dt = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS) - pub_t0;
     if (pub_dt > 500U) {
