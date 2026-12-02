@@ -116,6 +116,9 @@
 #ifndef ST67_EN_LOW_MS
 #define ST67_EN_LOW_MS             50U    /* EN held low during a reset */
 #endif
+#ifndef ST67_PRESENCE_BOOT_MS
+#define ST67_PRESENCE_BOOT_MS      500U   /* EN released by the presence probe: wait before reading RDY */
+#endif
 #ifndef ST67_BOOT_WAIT_MS
 #define ST67_BOOT_WAIT_MS          100U   /* wait after EN goes high */
 #endif

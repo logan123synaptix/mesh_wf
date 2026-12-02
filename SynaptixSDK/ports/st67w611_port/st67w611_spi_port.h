@@ -47,7 +47,9 @@ void meshwf_st67_port_get_pins(meshwf_st67_pins_t *pins);
  * pin (module not fitted / not powered) follows the pull and reports absent; it is
  * then left with the pull-down, so it cannot pick up noise. Returns true when
  * something drives RDY. A board with an external pull on RDY always reports
- * present (the old behaviour). A module still booting can read absent: re-probe. */
+ * present (the old behaviour). A module still booting can read absent: re-probe.
+ * With an EN pin (ST67_HAS_EN) the probe first releases EN if it is low (the module is held
+ * in reset after boot and would never drive RDY), then waits ST67_PRESENCE_BOOT_MS. */
 bool meshwf_st67_module_present(void);
 
 /* Counters for bring-up diagnosis (task context, no ISR use needed). Ticks are

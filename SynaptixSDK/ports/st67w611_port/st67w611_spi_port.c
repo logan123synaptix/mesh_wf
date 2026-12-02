@@ -262,6 +262,17 @@ static void rdy_irq_disarm(void)
 
 bool meshwf_st67_module_present(void)
 {
+#if ST67_HAS_EN
+    /* EN is driven by the MCU and CubeMX leaves it LOW at boot, which holds the module in reset: it
+     * does not drive RDY, so the probe below would report "absent" forever, and EN would never be
+     * released (that happens in port_init(), i.e. only after this presence gate). So release the
+     * module here, once, and give it time to boot before the probe. port_init() resets it again
+     * later through EN, so starting it here costs only a second boot. */
+    if (HAL_GPIO_ReadPin(ST67SPI_EN_PORT, ST67SPI_EN_PIN) == GPIO_PIN_RESET) {
+        HAL_GPIO_WritePin(ST67SPI_EN_PORT, ST67SPI_EN_PIN, GPIO_PIN_SET);
+        delay_ms_os(ST67_PRESENCE_BOOT_MS);
+    }
+#endif
     GPIO_InitTypeDef g = {0};
     g.Pin   = ST67SPI_RDY_PIN;
     g.Mode  = GPIO_MODE_INPUT;      /* plain input: no EXTI while probing */
