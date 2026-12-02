@@ -102,6 +102,10 @@ static volatile uint32_t s_conn_generation;
 static volatile uint16_t s_last_error;
 static volatile bool     s_conn_tls;        /* the live session runs over TLS */
 
+/* What the App can write over Modbus must never exceed what the module path accepts, otherwise COMMIT
+ * succeeds and MQTT silently stays off (the 32 vs 31 characters bug). */
+_Static_assert(ST67_MQTT_CRED_MAX >= SPLC_MQTT_BROKER_CRED_MAX_CHARS, "port limit is below the Modbus wire limit");
+
 /* App broker -> module config. false = cannot be applied (reason logged); the caller then
  * leaves MQTT off (there is no default broker). */
 static bool convert_app(const splc_mqtt_broker_t *b, st67_mqtt_config_t *c)

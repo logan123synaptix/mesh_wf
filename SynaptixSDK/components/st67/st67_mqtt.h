@@ -31,7 +31,9 @@ extern "C" {
 #endif
 
 #define ST67_MQTT_HOST_MAX   63U
-#define ST67_MQTT_CRED_MAX   31U
+#define ST67_MQTT_CRED_MAX   32U     /* client id, username, password: same as SPLC_MQTT_BROKER_CRED_MAX_CHARS (32 on the wire).
+                                      * The vendor arrays hold 31 + NUL: a 32-character string is sent by the port itself
+                                      * in a second AT+MQTTUSERCFG (st67_mqtt.c), the vendor code stays untouched */
 #define ST67_MQTT_TOPIC_MAX  95U     /* longest topic accepted by subscribe / unsubscribe */
 #define ST67_MQTT_WILL_TOPIC_MAX    63U   /* vendor WillTopic[64] / WillMessage[64] */
 #define ST67_MQTT_WILL_PAYLOAD_MAX  63U

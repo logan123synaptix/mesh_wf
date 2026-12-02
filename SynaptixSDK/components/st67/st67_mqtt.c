@@ -6,6 +6,7 @@
 #include "splc_log.h"
 #include "logger.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "FreeRTOS.h"
@@ -77,6 +78,40 @@ static st67_mqtt_status_t copy_str(uint8_t *dst, size_t dst_size, const char *sr
     }
     memcpy(dst, src, n + 1U);
     return ST67_MQTT_OK;
+}
+
+/* The vendor struct keeps client id / user name / password in 32-byte arrays: 31 characters + NUL.
+ * ST67_MQTT_CRED_MAX is 32 (the Modbus wire limit), so a 32-character string does not fit there. The
+ * vendor code is not ours to change, so such a string goes in two steps: this truncated copy lets
+ * W6X_MQTT_Configure() pass (it only needs a non-empty client id), then the full-length
+ * AT+MQTTUSERCFG is sent again through W6X_ExeATCommand() (see build_full_usercfg()). */
+static void copy_trunc(uint8_t *dst, size_t dst_size, const char *src)
+{
+    size_t n = strlen(src);
+    if (n >= dst_size) {
+        n = dst_size - 1U;
+    }
+    memcpy(dst, src, n);
+    dst[n] = 0U;
+}
+
+/* Same text the vendor builds in W61_MQTT_SetUserConfiguration(), with the full-length strings:
+ *   AT+MQTTUSERCFG=0,<scheme>,"<client id>","<user>","<password>","<cert>","<key>","<ca>"
+ * W6X_ExeATCommand() appends CR LF itself and copies into a 192-byte buffer (W61_CMDRSP_STRING_SIZE),
+ * so the line must stay <= 189 characters. Worst case here: 36 + 3 x 32 + the three TLS file names
+ * (36) = 168. The password is in the buffer: it is cleared after the send and never logged. */
+#define USERCFG_CMD_SIZE  192U
+#define USERCFG_CMD_MAX   189U
+static char s_usercfg_cmd[USERCFG_CMD_SIZE];
+
+static bool build_full_usercfg(const W6X_MQTT_Connect_t *v, const st67_mqtt_config_t *cfg)
+{
+    const int n = snprintf(s_usercfg_cmd, sizeof(s_usercfg_cmd),
+                           "AT+MQTTUSERCFG=0,%u,\"%s\",\"%s\",\"%s\",\"%s\",\"%s\",\"%s\"",
+                           (unsigned)v->Scheme, cfg->client_id, cfg->username, cfg->password,
+                           (const char *)v->CertificateName, (const char *)v->PrivateKeyName,
+                           (const char *)v->CACertificateName);
+    return n > 0 && (size_t)n <= USERCFG_CMD_MAX;
 }
 
 /* Last line of defence. The library refuses the same characters earlier, at COMMIT
@@ -231,11 +266,19 @@ st67_mqtt_status_t st67_mqtt_connect(const st67_mqtt_config_t *cfg, uint32_t tim
     drop_stale_session();                /* leftovers of an earlier run, before anything is configured */
     memset(&s_vendor_cfg, 0, sizeof(s_vendor_cfg));
     if (copy_str(s_vendor_cfg.HostName,   sizeof(s_vendor_cfg.HostName),   cfg->host)      != ST67_MQTT_OK ||
-        copy_str(s_vendor_cfg.MQClientId, sizeof(s_vendor_cfg.MQClientId), cfg->client_id) != ST67_MQTT_OK ||
-        copy_str(s_vendor_cfg.MQUserName, sizeof(s_vendor_cfg.MQUserName), cfg->username)  != ST67_MQTT_OK ||
-        copy_str(s_vendor_cfg.MQUserPwd,  sizeof(s_vendor_cfg.MQUserPwd),  cfg->password)  != ST67_MQTT_OK) {
+        strlen(cfg->client_id) > ST67_MQTT_CRED_MAX ||
+        strlen(cfg->username)  > ST67_MQTT_CRED_MAX ||
+        strlen(cfg->password)  > ST67_MQTT_CRED_MAX) {
         return ST67_MQTT_ERR_TOO_LONG;
     }
+    copy_trunc(s_vendor_cfg.MQClientId, sizeof(s_vendor_cfg.MQClientId), cfg->client_id);
+    copy_trunc(s_vendor_cfg.MQUserName, sizeof(s_vendor_cfg.MQUserName), cfg->username);
+    copy_trunc(s_vendor_cfg.MQUserPwd,  sizeof(s_vendor_cfg.MQUserPwd),  cfg->password);
+    /* A 32-character string does not fit the vendor's 32-byte arrays: send the full AT+MQTTUSERCFG after
+     * the vendor Configure (below). */
+    const bool full_usercfg = strlen(cfg->client_id) >= sizeof(s_vendor_cfg.MQClientId) ||
+                              strlen(cfg->username)  >= sizeof(s_vendor_cfg.MQUserName) ||
+                              strlen(cfg->password)  >= sizeof(s_vendor_cfg.MQUserPwd);
     s_vendor_cfg.HostPort            = cfg->port;
     /* Plain TCP is scheme 0, user name and password included: they travel in AT+MQTTUSERCFG whatever the
      * scheme. Scheme 1 is NOT "user/password" despite the comment in w6x_types.h: the module then opens
@@ -285,6 +328,15 @@ st67_mqtt_status_t st67_mqtt_connect(const st67_mqtt_config_t *cfg, uint32_t tim
         log_warn(TAG, "client id / user name / password has a '\"', a backslash or a non-printable character: "
                       "the AT command may be rejected by the module");
     }
+    if (full_usercfg && !build_full_usercfg(&s_vendor_cfg, cfg)) {
+        log_warn(TAG, "AT+MQTTUSERCFG with the full-length strings does not fit the vendor command buffer");
+#if SPLC_MQTT_TLS_CERT_ENABLE
+        if (cfg->use_tls) {
+            tls_detach(&s_vendor_cfg);
+        }
+#endif
+        return ST67_MQTT_ERR_TOO_LONG;
+    }
     const W6X_Status_t conf = W6X_MQTT_Configure(&s_vendor_cfg);
 #if SPLC_MQTT_TLS_CERT_ENABLE
     if (cfg->use_tls) {
@@ -295,7 +347,18 @@ st67_mqtt_status_t st67_mqtt_connect(const st67_mqtt_config_t *cfg, uint32_t tim
         /* W6X_Status_t: 1 BUSY, 2 ERROR, 3 TIMEOUT, 4 UNEXPECTED_RESPONSE, 5 NOT_SUPPORTED, 6 UNKNOWN */
         log_warn(TAG, "W6X_MQTT_Configure failed: vendor status %d (the module refused the MQTT user/broker "
                       "configuration)", (int)conf);
+        memset(s_usercfg_cmd, 0, sizeof(s_usercfg_cmd));
         return ST67_MQTT_ERR_VENDOR;
+    }
+    if (full_usercfg) {
+        const W6X_Status_t ucfg = W6X_ExeATCommand(s_usercfg_cmd);
+        memset(s_usercfg_cmd, 0, sizeof(s_usercfg_cmd));       /* the password was in it */
+        if (ucfg != W6X_STATUS_OK) {
+            log_warn(TAG, "full-length AT+MQTTUSERCFG failed: vendor status %d (client id %u, user %u, password %u "
+                          "characters)", (int)ucfg, (unsigned)strlen(cfg->client_id),
+                     (unsigned)strlen(cfg->username), (unsigned)strlen(cfg->password));
+            return ST67_MQTT_ERR_VENDOR;
+        }
     }
     const W6X_Status_t conn = W6X_MQTT_Connect(&s_vendor_cfg);
     if (conn != W6X_STATUS_OK) {
