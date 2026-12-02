@@ -9,6 +9,10 @@
  */
 #include "st67w611_spi_port.h"
 #include "st67w611_spi_port_conf.h"
+
+#if !ST67_HAS_EN
+#pragma message("st67 port: ST67_EN_GPIO_Port / ST67_EN_Pin are not visible here (define them in main.h or with -D, board_wifi_io.h is NOT seen by the port): EN is not driven and the module stays in reset if CubeMX leaves the pin low")
+#endif
 #include "st67w611_port_events.h"
 #include "st67w611_vendor_bridge.h"
 #include "sx_gpio.h"

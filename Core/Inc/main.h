@@ -92,6 +92,9 @@ void Error_Handler(void);
 #define OUT3_Pin GPIO_PIN_8
 #define OUT3_GPIO_Port GPIOB
 
+#define ST67_EN_GPIO_Port GPIOB
+#define ST67_EN_Pin       GPIO_PIN_1 
+
 /* USER CODE BEGIN Private defines */
 
 /* USER CODE END Private defines */
