@@ -8,8 +8,9 @@
  *   SPI1   SCK PA5, MISO PA6, MOSI PA7 (initialised by CubeMX, hspi1)
  *   CS     PA4  "ST67CS"        GPIO output, software NSS
  *   RDY    PB0  "ST67W_RDY"     EXTI0 (the port re-arms it, see below)
- *   WAKEUP PB2  "ST67W_Wakeup"  GPIO output
+ *   WAKEUP PB2  "ST67W_Wakeup"  GPIO output, OPTIONAL (see ST67_HAS_WAKEUP)
  *   EN     (none in the .ioc)   optional, see ST67_EN_*
+ *   (PB2 can be relabelled "ST67_EN" in CubeMX to drive the module EN / reset instead of WAKEUP)
  *   BOOT   (none in the .ioc)   optional, see ST67_BOOT_*
  *
  * Every option can be overridden by defining it BEFORE this header is
@@ -17,7 +18,7 @@
  * edits a CubeMX-generated file.
  */
 
-#include "main.h"      /* ST67CS_*, ST67W_RDY_*, ST67W_Wakeup_* (CubeMX labels) */
+#include "main.h"      /* ST67CS_*, ST67W_RDY_*, ST67W_Wakeup_*, ST67_EN_* (CubeMX labels) */
 #include "spi.h"       /* extern SPI_HandleTypeDef hspi1 */
 #include "sx_spi.h"    /* simple_plc Layer 1 SPI contract (sx_spi_*), sx_spi_mode_t */
 
@@ -80,8 +81,19 @@
 #define ST67SPI_CS_PIN                ST67CS_Pin
 #define ST67SPI_RDY_PORT              ST67W_RDY_GPIO_Port
 #define ST67SPI_RDY_PIN               ST67W_RDY_Pin
+
+/* If the same pin (PB2) is reused as EN and main.h still defines ST67W_Wakeup_* (e.g. gpio.c still
+ * initialises it under that label), define ST67_NO_WAKEUP (compiler -D or ST67_PORT_USER_CONF): the
+ * port must never drive one pin as both WAKEUP and EN, or a wakeup write would toggle the module's EN.
+ * WAKEUP exists only if the pin has the CubeMX label ST67W_Wakeup. Without it the port never
+ * touches a wakeup line (the module is left to its own default, see the board schematic). */
+#if defined(ST67W_Wakeup_GPIO_Port) && defined(ST67W_Wakeup_Pin) && !defined(ST67_NO_WAKEUP)
+#define ST67_HAS_WAKEUP            1
 #define ST67SPI_WAKEUP_PORT           ST67W_Wakeup_GPIO_Port
 #define ST67SPI_WAKEUP_PIN            ST67W_Wakeup_Pin
+#else
+#define ST67_HAS_WAKEUP            0
+#endif
 
 /* EN / BOOT exist only if the pin has a CubeMX label ST67_EN / ST67_BOOT
  * (then main.h defines ST67_EN_GPIO_Port ...). Without EN the port cannot

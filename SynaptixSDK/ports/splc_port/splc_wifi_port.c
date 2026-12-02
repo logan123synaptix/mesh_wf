@@ -14,7 +14,7 @@
 
 #include "st67w611.h"
 #include "st67w611_wifi_switch.h"
-#include "st67w611_soft_reset.h"     /* AT+RST of the module (no EN pin on this board) */
+#include "st67w611_soft_reset.h"     /* AT+RST / EN hardware reset of the module */
 #include "plc_wifi.h"
 #include "splc_log.h"
 #include "splc_wdt_port.h"            /* channel NET: grace around the blocking connect */
@@ -543,11 +543,21 @@ static uint32_t s_module_reset_next_ms;/* earliest next attempt, 0 = at once */
 /* Worker only. Soft-resets the ST67 (AT+RST) unless one was tried less than MIN_MS ago. `why` goes
  * to the log. Returns true when the reset finished OK.
  *
- * LIMIT (no EN pin on this board): AT+RST needs a module that still answers AT commands. A module
- * that is hung hard usually does not, so the reset fails, the facade stays retry-safe (state ERROR)
- * and it is tried again after MIN_MS. Only EN or a power switch controlled by the MCU recovers that
- * case. On success the facade posts READY, which the event handler turns into s_rejoin_pending:
+ * Which reset runs is a compile-time choice (MESHWF_ST67_HW_RESET, st67w611_soft_reset.h):
+ *   - board WITH an EN pin (CubeMX label ST67_EN): hardware reset through EN + driver re-init. It also
+ *     recovers a module that is hung hard and no longer answers AT.
+ *   - board WITHOUT EN: soft reset (AT+RST). LIMIT: it needs a module that still answers AT commands;
+ *     a module hung hard does not, the reset fails, the facade stays retry-safe (state ERROR) and it is
+ *     tried again after MIN_MS. Only EN or an MCU-controlled power switch recovers that case.
+ * On success the facade posts READY, which the event handler turns into s_rejoin_pending:
  * the network is rejoined without more code here. */
+#if MESHWF_ST67_HW_RESET
+#define ST67_RESET_KIND "hardware"
+#define ST67_RESET_NAME "hardware reset"
+#else
+#define ST67_RESET_KIND "soft"
+#define ST67_RESET_NAME "soft reset"
+#endif
 static bool module_reset_now(const char *why) __attribute__((unused));
 static bool module_reset_now(const char *why)
 {
@@ -556,10 +566,14 @@ static bool module_reset_now(const char *why)
         return false;
     }
 
-    log_warn(TAG, "%s: soft-resetting the ST67 (done %u, failed %u so far)", why,
+    log_warn(TAG, "%s: %s-resetting the ST67 (done %u, failed %u so far)", why, ST67_RESET_KIND,
              (unsigned)s_module_resets, (unsigned)s_module_reset_fails);
     plc_wdt_grace(SPLC_WDT_CH_NET, SPLC_WDG_ST67_RESET_GRACE_MS);
+#if MESHWF_ST67_HW_RESET
+    const st67w611_status_t rs = meshwf_st67_hard_reset();
+#else
     const st67w611_status_t rs = meshwf_st67_soft_reset();
+#endif
 
     s_module_reset_next_ms = now_ms() + SPLC_HOST_WIFI_MODULE_RESET_MIN_MS;
     if (s_module_reset_next_ms == 0U) { s_module_reset_next_ms = 1U; }
@@ -568,13 +582,13 @@ static bool module_reset_now(const char *why)
         if (s_module_resets < 0xFFFFU) { s_module_resets++; }
         s_diag_module_streak = 0U;             /* judge the module again from scratch */
         s_module_silent = false;
-        log_info(TAG, "ST67 soft reset OK: the network is rejoined after READY");
+        log_info(TAG, "ST67 %s OK: the network is rejoined after READY", ST67_RESET_NAME);
         return true;
     }
     s_module_silent = true;
     if (s_module_reset_fails < 0xFFFFU) { s_module_reset_fails++; }
-    log_warn(TAG, "ST67 soft reset FAILED: %s (module hung hard? next try in %lu s)",
-             st67w611_status_string(rs), (unsigned long)(SPLC_HOST_WIFI_MODULE_RESET_MIN_MS / 1000U));
+    log_warn(TAG, "ST67 %s FAILED: %s (module hung hard? next try in %lu s)",
+             ST67_RESET_NAME, st67w611_status_string(rs), (unsigned long)(SPLC_HOST_WIFI_MODULE_RESET_MIN_MS / 1000U));
     return false;
 }
 
@@ -593,6 +607,9 @@ static void module_reset_check(void)
 #if SPLC_HOST_WIFI_FAST_PROBE_COUNT > 0U
 static uint32_t s_outage_reason_seq0;  /* reason sequence when the current outage was noticed */
 static bool     s_fast_logged;         /* "module answers" printed once per outage */
+#if MESHWF_ST67_HW_RESET
+static uint8_t  s_stopped_streak;      /* consecutive NOT_READY answers (driver stopped) */
+#endif
 
 /* FAST path: worker only, from reconnect_check while the link is DOWN and nothing else is running.
  * Returns true when it reset the module OK (the caller leaves the pass: the rejoin comes with READY).
@@ -619,8 +636,24 @@ static bool fast_module_check(void)
         ps = st67w611_get_mac(mac);
         tries++;
         answered = (ps == ST67W611_OK);
+#if MESHWF_ST67_HW_RESET
+        if (ps == ST67W611_ERR_NOT_READY) {
+            /* NOT_READY = the vendor driver is stopped (a failed reset left started = 0): it never
+             * comes back by itself, only a hardware reset (st67w611_reset) restarts it. One check can
+             * race a reset in progress, so wait for a second one. */
+            if (++s_stopped_streak >= 2U) {
+                s_stopped_streak = 0U;
+                return module_reset_now("driver stopped");
+            }
+            return false;
+        }
+        s_stopped_streak = 0U;
+#endif
         if (ps == ST67W611_ERR_BUSY || ps == ST67W611_ERR_INVALID_STATE ||
-            ps == ST67W611_ERR_NOT_READY || ps == ST67W611_ERR_NOT_INITIALIZED) {
+#if !MESHWF_ST67_HW_RESET
+            ps == ST67W611_ERR_NOT_READY ||
+#endif
+            ps == ST67W611_ERR_NOT_INITIALIZED) {
             return false;                      /* refused before it reached the module: no verdict */
         }
     }

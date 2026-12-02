@@ -85,7 +85,9 @@ static void hw_pins_safe_state(void)
 #if ST67_HAS_BOOT
     HAL_GPIO_WritePin(ST67SPI_BOOT_PORT, ST67SPI_BOOT_PIN, GPIO_PIN_RESET);   /* boot from flash */
 #endif
+#if ST67_HAS_WAKEUP
     HAL_GPIO_WritePin(ST67SPI_WAKEUP_PORT, ST67SPI_WAKEUP_PIN, GPIO_PIN_SET); /* keep module awake */
+#endif
 }
 
 #if ST67_HAS_EN
@@ -381,7 +383,9 @@ static int port_deinit(void *context)
 #if ST67_HAS_BOOT
     HAL_GPIO_WritePin(ST67SPI_BOOT_PORT, ST67SPI_BOOT_PIN, GPIO_PIN_RESET);
 #endif
+#if ST67_HAS_WAKEUP
     HAL_GPIO_WritePin(ST67SPI_WAKEUP_PORT, ST67SPI_WAKEUP_PIN, GPIO_PIN_RESET);
+#endif
     return 0;
 }
 
@@ -497,9 +501,10 @@ static int port_hardware_reset(void *context, uint32_t timeout_ms)
     (void)context;
     (void)timeout_ms;
 #if ST67_HAS_EN
-    if (!s_inited) {
-        return -1;
-    }
+    /* No s_inited check on purpose: st67w611_reset() runs W6X_DeInit() (which calls port_deinit(),
+     * s_inited = 0, EN low) BEFORE it calls hardware_reset(). The pulse is plain GPIO + delay, and
+     * the GPIOs are set up by CubeMX at boot, so it is safe in that state. port_init() holds EN
+     * low again right after (see module_reset_deferred) and releases it for the next bring-up. */
     module_reset_pulse();
     return 0;
 #else
@@ -511,8 +516,12 @@ static int port_hardware_reset(void *context, uint32_t timeout_ms)
 static int port_set_wakeup(void *context, bool enabled)
 {
     (void)context;
+#if ST67_HAS_WAKEUP
     HAL_GPIO_WritePin(ST67SPI_WAKEUP_PORT, ST67SPI_WAKEUP_PIN,
                       enabled ? GPIO_PIN_SET : GPIO_PIN_RESET);
+#else
+    (void)enabled;                             /* no wakeup line on this board */
+#endif
     return 0;
 }
 
@@ -615,7 +624,11 @@ void meshwf_st67_port_get_pins(meshwf_st67_pins_t *p)
     }
     p->cs     = (HAL_GPIO_ReadPin(ST67SPI_CS_PORT, ST67SPI_CS_PIN) == GPIO_PIN_SET) ? 1 : 0;
     p->rdy    = (HAL_GPIO_ReadPin(ST67SPI_RDY_PORT, ST67SPI_RDY_PIN) == GPIO_PIN_SET) ? 1 : 0;
+#if ST67_HAS_WAKEUP
     p->wakeup = (HAL_GPIO_ReadPin(ST67SPI_WAKEUP_PORT, ST67SPI_WAKEUP_PIN) == GPIO_PIN_SET) ? 1 : 0;
+#else
+    p->wakeup = -1;
+#endif
 #if ST67_HAS_EN
     p->en     = (HAL_GPIO_ReadPin(ST67SPI_EN_PORT, ST67SPI_EN_PIN) == GPIO_PIN_SET) ? 1 : 0;
 #else

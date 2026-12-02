@@ -87,12 +87,27 @@ static st67_mqtt_status_t copy_str(uint8_t *dst, size_t dst_size, const char *sr
  * AT+MQTTPASSWORD (present in the NCP firmware, see send_long()). The vendor code stays untouched. */
 #define ST67_MQTT_USERCFG_MAX  23U
 
+/* TEMPORARY board diagnostic (remove when the measurement is done; see the two switches below).
+ *   ST67_MQTT_DIAG_NOCUT    1: client id / user name / password go to W6X_MQTT_Configure() uncut (up to the
+ *                              vendor's 31 characters) and send_long() is skipped. Whether Configure fails
+ *                              tells which fields the module refuses above 23 characters.
+ *   ST67_MQTT_DIAG_SHORTSET 1: after a good Configure, send AT+MQTTUSERNAME=0,"abc" (3 characters) and log
+ *                              its status: does the module's own set command work at all. */
+#ifndef ST67_MQTT_DIAG_NOCUT
+#define ST67_MQTT_DIAG_NOCUT    1
+#endif
+#ifndef ST67_MQTT_DIAG_SHORTSET
+#define ST67_MQTT_DIAG_SHORTSET 1
+#endif
+
 static void copy_cut(uint8_t *dst, size_t dst_size, const char *src)
 {
     size_t n = strlen(src);
+#if !ST67_MQTT_DIAG_NOCUT
     if (n > ST67_MQTT_USERCFG_MAX) {
         n = ST67_MQTT_USERCFG_MAX;
     }
+#endif
     if (n >= dst_size) {
         n = dst_size - 1U;
     }
@@ -100,6 +115,7 @@ static void copy_cut(uint8_t *dst, size_t dst_size, const char *src)
     dst[n] = 0U;
 }
 
+#if !ST67_MQTT_DIAG_NOCUT
 /* "AT+MQTTPASSWORD=0,\"" is 19 characters; W6X_ExeATCommand() adds CR LF and copies into a 192-byte
  * buffer, so the line must stay <= 189. The buffer may hold the password: it is cleared after the send. */
 #define LONGCMD_SIZE  (24U + ST67_MQTT_CRED_MAX + 1U)
@@ -150,6 +166,8 @@ static void probe_short_clientid(void)
     const int id = probe_at("AT+MQTTCLIENTID=0,\"abc\"");
     log_warn(TAG, "probe q=%d nl=%d u=%d id=%d", q, nl, u, id);
 }
+
+#endif /* !ST67_MQTT_DIAG_NOCUT: LONGCMD, send_long(), probe */
 
 /* Last line of defence. The library refuses the same characters earlier, at COMMIT
  * (will_text_has_at_hazard() in libs/simple_plc/services/plc_mqtt/plc_mqtt.c): keep the two in step. */
@@ -372,6 +390,19 @@ st67_mqtt_status_t st67_mqtt_connect(const st67_mqtt_config_t *cfg, uint32_t tim
                       "configuration)", (int)conf);
         return ST67_MQTT_ERR_VENDOR;
     }
+#if ST67_MQTT_DIAG_NOCUT
+    log_warn(TAG, "diag: Configure OK with client=%u user=%u pass=%u chars uncut",
+             (unsigned)strlen((const char *)s_vendor_cfg.MQClientId),
+             (unsigned)strlen((const char *)s_vendor_cfg.MQUserName),
+             (unsigned)strlen((const char *)s_vendor_cfg.MQUserPwd));
+#if ST67_MQTT_DIAG_SHORTSET
+    {
+        static char short_cmd[] = "AT+MQTTUSERNAME=0,\"abc\"";
+        const W6X_Status_t ss = W6X_ExeATCommand(short_cmd);
+        log_warn(TAG, "diag: AT+MQTTUSERNAME=0,\"abc\" -> status %d", (int)ss);
+    }
+#endif
+#else
     if (!send_long("AT+MQTTCLIENTID", cfg->client_id)) {
         probe_short_clientid();
         return ST67_MQTT_ERR_VENDOR;
@@ -379,6 +410,7 @@ st67_mqtt_status_t st67_mqtt_connect(const st67_mqtt_config_t *cfg, uint32_t tim
     if (!send_long("AT+MQTTUSERNAME", cfg->username) || !send_long("AT+MQTTPASSWORD", cfg->password)) {
         return ST67_MQTT_ERR_VENDOR;
     }
+#endif
     const W6X_Status_t conn = W6X_MQTT_Connect(&s_vendor_cfg);
     if (conn != W6X_STATUS_OK) {
         log_warn(TAG, "W6X_MQTT_Connect failed: vendor status %d (TCP/TLS to %s:%u or the broker's CONNACK "
