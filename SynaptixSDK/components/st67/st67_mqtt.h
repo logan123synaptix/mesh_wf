@@ -11,8 +11,10 @@
  * Nothing here calls SimplePLC.
  *
  * Limits of the vendor API (read in w6x_types.h, not assumed):
- *   host 63 chars, client id / user / password 31 chars each (a longer string is refused,
- *   never truncated), one topic per subscribe and ALWAYS at QoS 0 (W61_MQTT_Subscribe
+ *   host 63 chars, client id / user / password 31 chars each in the vendor arrays (the port
+ *   itself sets a longer client id / user / password with the module's AT+MQTTCLIENTID /
+ *   AT+MQTTUSERNAME / AT+MQTTPASSWORD, see st67_mqtt.c; a string above ST67_MQTT_CRED_MAX is
+ *   refused, never truncated), one topic per subscribe and ALWAYS at QoS 0 (W61_MQTT_Subscribe
  *   hard-codes it), no retain/QoS flag on received messages, MQTT 3.1.1 only, TLS needs PEM
  *   strings in memory the MCU can address: this wrapper takes them straight from
  *   st67_cert_store (memory-mapped Flash, NUL terminated), see use_tls below.
@@ -32,8 +34,8 @@ extern "C" {
 
 #define ST67_MQTT_HOST_MAX   63U
 #define ST67_MQTT_CRED_MAX   32U     /* client id, username, password: same as SPLC_MQTT_BROKER_CRED_MAX_CHARS (32 on the wire).
-                                      * The vendor arrays hold 31 + NUL: a 32-character string is sent by the port itself
-                                      * in a second AT+MQTTUSERCFG (st67_mqtt.c), the vendor code stays untouched */
+                                      * The module takes 23 characters in AT+MQTTUSERCFG; longer strings are set by the port
+                                      * with a separate AT command (st67_mqtt.c), the vendor code stays untouched */
 #define ST67_MQTT_TOPIC_MAX  95U     /* longest topic accepted by subscribe / unsubscribe */
 #define ST67_MQTT_WILL_TOPIC_MAX    63U   /* vendor WillTopic[64] / WillMessage[64] */
 #define ST67_MQTT_WILL_PAYLOAD_MAX  63U
