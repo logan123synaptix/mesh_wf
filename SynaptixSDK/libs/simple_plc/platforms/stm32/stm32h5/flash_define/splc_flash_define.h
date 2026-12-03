@@ -25,65 +25,62 @@
  *     that Hard-Faults on STM32H5 and must NOT be used.
  *
  * ---------------------------------------------------------------------------
- * Layout (flash layout v2, docs/SPLC_Flash_Layout_Design.md)
+ * Layout (flash layout v2.1, docs/firmware/SPLC_PAYLOAD_STORAGE_DESIGN.md section 2)
  * ---------------------------------------------------------------------------
  * The product states how many sectors each region gets, in splcopts.h:
  *
- *   SPLC_FLASH_STORE_RULE_NUM     sectors of the Rule + config record (one copy)
- *   SPLC_FLASH_STORE_PAYLOAD_NUM  sectors of the MQTT/HTTP payload record (one copy)
- *   SPLC_FLASH_STORE_RETAIN_NUM   sectors of the Retain log (no backup; must be 1 for now)
+ *   SPLC_FLASH_STORE_RULE_NUM     sectors of the Rule record (ONE copy, no backup)
+ *   SPLC_FLASH_STORE_PAYLOAD_NUM  sectors of the MQTT/HTTP payload record (ONE copy, no backup)
+ *   SPLC_FLASH_STORE_RETAIN_NUM   sectors of the Retain log (must be 1: plc_retain.c swaps two one-sector sides)
+ *   SPLC_FLASH_STORE_CONFIG_NUM   sectors of the Config record (ONE copy)
  *
- * The Rule region and the Payload region each have a backup copy of the same
- * size, so  sectors = 2*rule_num + 2*payload_num + retain_num  (+ 1 cert sector).
+ * Besides those, the layout has two sectors that are not options: the Retain
+ * backup (always exactly 1 sector, whatever RETAIN_NUM is) and the cert store (1).
+ *   sectors = rule_num + payload_num + retain_num + 1 (retain backup) + 1 (cert) + config_num
  *
  * SPLC_FLASH_DATA_BASE_ADDR is the END of the data area: the address one byte
  * past the last data sector. By default it is the end of the chip's Flash
  * (SPLC_FLASH_END_ADDR); a host that owns the end of the Flash overrides it with
  * SPLC_FLASH_DATA_ADDR (config/splc_opt.h). The regions are laid out DOWNWARDS
- * from it, so the region that must never move (Rule A) is always the one at the
- * end. Each region address below is the LOWEST address of that region.
+ * from it. Each region address below is the LOWEST address of that region.
  *
  *   Order (from the end downwards)  | Size                | Address formula
- *   --------------------------------+---------------------+--------------------------
- *   Rule A    (running copy)        | rule_num sectors    | BASE - R
- *   Rule B    (backup of A)         | rule_num sectors    | BASE - 2R
- *   Payload   (running copy)        | payload_num sectors | BASE - 2R - P
- *   Payload backup                  | payload_num sectors | BASE - 2R - 2P
- *   Retain                          | retain_num sectors  | BASE - 2R - 2P - N
- *   MQTT certificate store          | 1 sector (fixed)    | BASE - 2R - 2P - N - 1
+ *   --------------------------------+---------------------+---------------------
+ *   Rule                            | rule_num sectors    | BASE - R
+ *   Payload                         | payload_num sectors | BASE - R - P
+ *   Retain                          | retain_num sectors  | BASE - R - P - N
+ *   Retain backup                   | 1 sector (fixed)    | BASE - R - P - N - S
+ *   MQTT certificate store          | 1 sector (fixed)    | BASE - R - P - N - 2S
+ *   Config                          | config_num sectors  | BASE - R - P - N - 2S - C
  *
- * (R, P, N are the three NUM values times the sector size.) Example, a 256 KB
- * chip (STM32H523CC, END = 0x08040000) with rule_num = payload_num = retain_num = 1:
+ * (R, P, N, C are the NUM values times the sector size S.) Example, a 256 KB
+ * chip (STM32H523CC, END = 0x08040000) with every NUM = 1:
  *
- *   Rule A          0x0803E000     Retain          0x08036000
- *   Rule B          0x0803C000     Cert store      0x08034000
- *   Payload         0x0803A000     (0x08032000: the former Wi-Fi store sector, unused)
- *   Payload backup  0x08038000
+ *   Rule            0x0803E000     Cert store      0x08036000
+ *   Payload         0x0803C000     Config          0x08034000
+ *   Retain          0x0803A000     Firmware        0x08000000 .. 0x08033FFF (208 KB)
+ *   Retain backup   0x08038000
  *
- * Rule A, Rule B, Retain and the cert store keep the addresses of the firmware
- * that had 2 rule sectors + 3 retain sectors; the Payload pair is new, and the
- * rest of the former Retain region (2 sectors) is now the Payload pair.
+ * MIGRATION from layout v2 (Rule A/B + Payload/backup): only the Rule region keeps
+ * its address (0x0803E000); the old Rule B, Payload, Retain and cert sectors now
+ * belong to other regions. A board holding the old layout must be erased (erase
+ * full chip) before it runs this one -- there is no migration.
  *
  * The firmware image (.text/.data) must stay below SPLC_FLASH_DATA_LOW_ADDR (the
- * cert store, the lowest region): set the linker's FLASH LENGTH to
- * SPLC_FLASH_DATA_LOW_ADDR - FLASH_BASE at most. (A host that still keeps its own
- * store below the cert store, such as splc_wifi_store.c, must also stay clear of it.)
+ * Config region, the lowest one): set the linker's FLASH LENGTH to
+ * SPLC_FLASH_DATA_LOW_ADDR - FLASH_BASE at most (208 KB on a 256 KB chip). A host
+ * that keeps its own store below it must stay clear of it.
  *
- * Rule region: see services/plc_rule_flash/plc_rule_flash.h for the A/B recovery
- * mechanism. Each copy holds one on-Flash record: an 8-byte header
- * (seq_num/rule_count/crc16) plus the rules and the optional sections (the
- * worst case, SPLC_RULE_FLASH_RECORD_MAX_SIZE, is defined further down and must
- * fit in rule_num sectors). The Rule Table only changes when the App commits a new
- * rule set (rare, human-triggered), unlike Retain which can change every scan
- * cycle; see docs/architecture.md section 2.6.2 for the commit protocol.
- * NOTE: plc_rule_flash.c writes, validates and copies a record in chunks (header
- * programmed last), so rule_num > 1 is supported. Verified on the host only
- * (test/test_plc_rule_flash_host.py, rule_num = 1 and 2); there is no board log
- * yet for rule_num > 1.
+ * Rule region: ONE copy (no backup; a damaged record is reloaded by the user).
+ * See services/plc_rule_flash/plc_rule_flash.h. The record is an 8-byte header
+ * (seq_num/rule_count/crc16) plus the rules and the optional sections (worst case
+ * SPLC_RULE_FLASH_RECORD_MAX_SIZE, defined further down, must fit in rule_num
+ * sectors). plc_rule_flash.c writes and validates a record in chunks (header
+ * programmed last), so rule_num > 1 is supported on the host test only.
  *
- * Payload region: the MQTT publish/subscribe and HTTP payload templates; layout
- * and code are phase C of the layout design (this file only reserves the
- * sectors and gives them an address).
+ * Payload region: the MQTT publish and HTTP payload templates, ONE copy.
+ * Config region: ONE copy (no backup) of the Config record, see "Config record" at the end of this file
+ * and services/plc_config_flash/plc_config_flash.h.
  *
  * Retain: ONE sector, an append-only log of 144-byte pages (see "Retain page
  * log" below). The scheme in docs/SimplePLC_RuleStruct_MCU_Spec_v0.1.md section 7
@@ -135,7 +132,7 @@ extern "C" {
 #define SPLC_FLASH_SECTOR_COUNT         (SPLC_FLASH_TOTAL_SIZE / SPLC_FLASH_SECTOR_SIZE)
 #define SPLC_FLASH_END_ADDR             (FLASH_BASE + SPLC_FLASH_TOTAL_SIZE)     /* one past the last byte */
 
-/* --- Region sizes, in sectors (the three product options) -------------- */
+/* --- Region sizes, in sectors (the product options) -------------------- */
 #ifndef SPLC_FLASH_STORE_RULE_NUM
 #error "SPLC_FLASH_STORE_RULE_NUM is not defined (default in config/splc_opt.h)"
 #endif
@@ -145,15 +142,21 @@ extern "C" {
 #ifndef SPLC_FLASH_STORE_RETAIN_NUM
 #error "SPLC_FLASH_STORE_RETAIN_NUM is not defined (default in config/splc_opt.h)"
 #endif
+#ifndef SPLC_FLASH_STORE_CONFIG_NUM
+#error "SPLC_FLASH_STORE_CONFIG_NUM is not defined (default in config/splc_opt.h)"
+#endif
 
-#define SPLC_FLASH_RULE_TABLE_SECTORS   ((uint32_t)(SPLC_FLASH_STORE_RULE_NUM))      /* sectors of ONE rule copy */
-#define SPLC_FLASH_PAYLOAD_SECTORS      ((uint32_t)(SPLC_FLASH_STORE_PAYLOAD_NUM))   /* sectors of ONE payload copy */
+#define SPLC_FLASH_RULE_TABLE_SECTORS   ((uint32_t)(SPLC_FLASH_STORE_RULE_NUM))
+#define SPLC_FLASH_PAYLOAD_SECTORS      ((uint32_t)(SPLC_FLASH_STORE_PAYLOAD_NUM))
 #define SPLC_FLASH_RETAIN_SECTORS       ((uint32_t)(SPLC_FLASH_STORE_RETAIN_NUM))
-#define SPLC_FLASH_CERT_SECTORS         1U                                           /* fixed, not an option */
+#define SPLC_FLASH_CONFIG_SECTORS       ((uint32_t)(SPLC_FLASH_STORE_CONFIG_NUM))
+#define SPLC_FLASH_RETAIN_BACKUP_SECTORS 1U   /* fixed, whatever RETAIN_NUM is */
+#define SPLC_FLASH_CERT_SECTORS         1U    /* fixed, not an option */
 
-/* Sectors of the whole data area: 2*rule_num + 2*payload_num + retain_num + 1 cert. */
-#define SPLC_FLASH_DATA_SECTORS         (2U * SPLC_FLASH_RULE_TABLE_SECTORS + 2U * SPLC_FLASH_PAYLOAD_SECTORS + \
-                                         SPLC_FLASH_RETAIN_SECTORS + SPLC_FLASH_CERT_SECTORS)
+/* Sectors of the whole data area: rule + payload + retain + 1 retain backup + 1 cert + config. */
+#define SPLC_FLASH_DATA_SECTORS         (SPLC_FLASH_RULE_TABLE_SECTORS + SPLC_FLASH_PAYLOAD_SECTORS + \
+                                         SPLC_FLASH_RETAIN_SECTORS + SPLC_FLASH_RETAIN_BACKUP_SECTORS + \
+                                         SPLC_FLASH_CERT_SECTORS + SPLC_FLASH_CONFIG_SECTORS)
 #define SPLC_FLASH_DATA_SIZE            (SPLC_FLASH_DATA_SECTORS * SPLC_FLASH_SECTOR_SIZE)
 
 /* End of the data area (one byte past its last sector). Default: the end of the
@@ -166,7 +169,7 @@ extern "C" {
 #define SPLC_FLASH_DATA_BASE_ADDR       (SPLC_FLASH_END_ADDR)
 #endif
 
-/* Lowest address of the data area (= the cert store); the firmware must end below it. */
+/* Lowest address of the data area (= the Config region); the firmware must end below it. */
 #define SPLC_FLASH_DATA_LOW_ADDR        (SPLC_FLASH_DATA_BASE_ADDR - SPLC_FLASH_DATA_SIZE)
 
 /* A bad SPLC_FLASH_SIZE_KB or region size must stop the build, not erase code at run time. */
@@ -175,10 +178,10 @@ _Static_assert((SPLC_FLASH_SIZE_KB) % 16 == 0,
                "SPLC_FLASH_SIZE_KB must be a multiple of 16 (two banks of whole 8 KB sectors)");
 _Static_assert((SPLC_FLASH_SIZE_KB) >= 128 && (SPLC_FLASH_SIZE_KB) <= 2048,
                "SPLC_FLASH_SIZE_KB outside the 128..2048 KB range of the STM32H5 family");
-_Static_assert(SPLC_FLASH_RULE_TABLE_SECTORS >= 1U && SPLC_FLASH_PAYLOAD_SECTORS >= 1U && SPLC_FLASH_RETAIN_SECTORS >= 1U,
-               "SPLC_FLASH_STORE_RULE_NUM / _PAYLOAD_NUM / _RETAIN_NUM must each be at least 1");
+_Static_assert(SPLC_FLASH_RULE_TABLE_SECTORS >= 1U && SPLC_FLASH_PAYLOAD_SECTORS >= 1U && SPLC_FLASH_RETAIN_SECTORS >= 1U && SPLC_FLASH_CONFIG_SECTORS >= 1U,
+               "SPLC_FLASH_STORE_RULE_NUM / _PAYLOAD_NUM / _RETAIN_NUM / _CONFIG_NUM must each be at least 1");
 _Static_assert(SPLC_FLASH_RETAIN_SECTORS == 1U,
-               "plc_retain.c implements the one-sector page log only: SPLC_FLASH_STORE_RETAIN_NUM must be 1");
+               "plc_retain.c implements the one-sector page log only (two one-sector sides swap roles): SPLC_FLASH_STORE_RETAIN_NUM must be 1");
 _Static_assert(SPLC_FLASH_DATA_SIZE <= SPLC_FLASH_BANK_SIZE,
                "the data sectors do not fit in bank 2 of this Flash size");
 _Static_assert(SPLC_FLASH_DATA_BASE_ADDR % SPLC_FLASH_SECTOR_SIZE == 0U,
@@ -191,21 +194,22 @@ _Static_assert(SPLC_FLASH_DATA_LOW_ADDR >= FLASH_BASE + SPLC_FLASH_BANK_SIZE,
 
 /* --- Region addresses (lowest address of each region) ------------------
  * Laid out downwards from SPLC_FLASH_DATA_BASE_ADDR, see the table at the top. */
-#define SPLC_FLASH_RULE_TABLE_A_ADDR    (SPLC_FLASH_DATA_BASE_ADDR - SPLC_FLASH_RULE_TABLE_SIZE)
-#define SPLC_FLASH_RULE_TABLE_B_ADDR    (SPLC_FLASH_RULE_TABLE_A_ADDR - SPLC_FLASH_RULE_TABLE_SIZE)
-#define SPLC_FLASH_PAYLOAD_ADDR         (SPLC_FLASH_RULE_TABLE_B_ADDR - SPLC_FLASH_PAYLOAD_SIZE)
-#define SPLC_FLASH_PAYLOAD_BACKUP_ADDR  (SPLC_FLASH_PAYLOAD_ADDR - SPLC_FLASH_PAYLOAD_SIZE)
-#define SPLC_FLASH_RETAIN_BASE_ADDR     (SPLC_FLASH_PAYLOAD_BACKUP_ADDR - SPLC_FLASH_RETAIN_TOTAL_SIZE)
-#define SPLC_FLASH_CERT_ADDR            (SPLC_FLASH_RETAIN_BASE_ADDR - SPLC_FLASH_CERT_SECTORS * SPLC_FLASH_SECTOR_SIZE)
+#define SPLC_FLASH_RULE_TABLE_ADDR      (SPLC_FLASH_DATA_BASE_ADDR - SPLC_FLASH_RULE_TABLE_SIZE)
+#define SPLC_FLASH_PAYLOAD_ADDR         (SPLC_FLASH_RULE_TABLE_ADDR - SPLC_FLASH_PAYLOAD_SIZE)
+#define SPLC_FLASH_RETAIN_BASE_ADDR     (SPLC_FLASH_PAYLOAD_ADDR - SPLC_FLASH_RETAIN_TOTAL_SIZE)
+#define SPLC_FLASH_RETAIN_BACKUP_ADDR   (SPLC_FLASH_RETAIN_BASE_ADDR - SPLC_FLASH_RETAIN_BACKUP_SECTORS * SPLC_FLASH_SECTOR_SIZE)
+#define SPLC_FLASH_CERT_ADDR            (SPLC_FLASH_RETAIN_BACKUP_ADDR - SPLC_FLASH_CERT_SECTORS * SPLC_FLASH_SECTOR_SIZE)
+#define SPLC_FLASH_CONFIG_ADDR          (SPLC_FLASH_CERT_ADDR - SPLC_FLASH_CONFIG_SIZE)
 
-/* Size in bytes of ONE copy of each region (A and B / payload and backup are the same size). */
+/* Size in bytes of each region (one copy each). */
 #define SPLC_FLASH_RULE_TABLE_SIZE      (SPLC_FLASH_RULE_TABLE_SECTORS * SPLC_FLASH_SECTOR_SIZE)
 #define SPLC_FLASH_PAYLOAD_SIZE         (SPLC_FLASH_PAYLOAD_SECTORS * SPLC_FLASH_SECTOR_SIZE)
 #define SPLC_FLASH_RETAIN_TOTAL_SIZE    (SPLC_FLASH_RETAIN_SECTORS * SPLC_FLASH_SECTOR_SIZE)
+#define SPLC_FLASH_CONFIG_SIZE          (SPLC_FLASH_CONFIG_SECTORS * SPLC_FLASH_SECTOR_SIZE)
 
 #ifndef __cplusplus
-_Static_assert(SPLC_FLASH_CERT_ADDR == SPLC_FLASH_DATA_LOW_ADDR,
-               "the cert store must be the lowest region of the data area");
+_Static_assert(SPLC_FLASH_CONFIG_ADDR == SPLC_FLASH_DATA_LOW_ADDR,
+               "the Config region must be the lowest region of the data area");
 #endif
 
 /*
@@ -258,7 +262,7 @@ _Static_assert(SPLC_RETAIN_PAGE_SIZE * SPLC_RETAIN_PAGES_PER_SECTOR <= SPLC_FLAS
 #endif
 
 /*
- * Rule Table A/B on-Flash record layout, per
+ * Rule record (ONE copy) on-Flash layout, per
  * services/plc_rule_flash/plc_rule_flash.h:
  *
  *   struct {
@@ -319,73 +323,23 @@ _Static_assert(SPLC_RETAIN_PAGE_SIZE * SPLC_RETAIN_PAGES_PER_SECTOR <= SPLC_FLAS
 #define SPLC_RULE_FLASH_MQTT_SEQ_SIZE     4U      /* payload_seq at the start of the MQTT section */
 #define SPLC_RULE_FLASH_MQTT_SIZE         1220U    /* payload_seq 4 B + 8 publish headers x 128 B + broker 192 B; cross-checked against PLC_MQTT_FLASH_SIZE in plc_rule_flash.c */
 
-/* Bit 11 of the rule_count field: a tag-type table (SPLC_RULE_FLASH_TYPES_SIZE
- * bytes, one per tag; plc_tagtype.h, decision 41) follows the MQTT section
- * (layout: header | rules | FB | MQTT | MB (bit 12) | TYPES). Only a
- * build with SPLC_REAL_ENABLE=1 knows this flag; a build with it 0 keeps its
- * old count mask and rejects such a record as "count > MAX_RULES" (the same
- * downgrade rule as for the FB and MQTT flags), so it stays byte-for-byte the
- * same size as before. */
-/* Bit 12 of the rule_count field: an MB_READ section (SPLC_RULE_FLASH_MB_SIZE
- * bytes = 4 blocks x 64 registers, big-endian as on the wire; plc_mbm.h,
- * decision 41) sits between the MQTT and the tag-type section. Only a build with
- * SPLC_MBM_ENABLE=1 knows this flag; a build with it 0 keeps bit 12 in its count
- * mask (same downgrade rule as the other flags), so it stays byte-for-byte the
- * same size as before. */
-#define SPLC_RULE_FLASH_MB_FLAG           0x1000U /* bit 12 of the rule_count field: MB_READ section present */
-#define SPLC_RULE_FLASH_MB_SIZE           640U    /* 4 x 128 B blocks + 128 B RS-485 port table (0x1400); cross-checked against PLC_MBM_FLASH_SIZE in plc_rule_flash.c */
-#define SPLC_RULE_FLASH_TYPES_FLAG        0x0800U /* bit 11 of the rule_count field: tag-type section present */
-#define SPLC_RULE_FLASH_TYPES_SIZE        128U    /* one byte per tag; cross-checked against PLC_TAGTYPE_FLASH_SIZE in plc_rule_flash.c */
+/* Flag bits 12, 11, 9, 8 and 7 of the rule_count field (MB_READ, tag types, MB_WRITE, Zigbee, Last Will)
+ * were the flags of sections that now live in the Config record (see "Config record" at the end of this
+ * file). They are no longer flags: the count mask below includes them, so a record that still has one set
+ * reads as "count > MAX_RULES" and is rejected (flash layout v2.1 has no migration: erase the chip). */
 
 /* Bit 10 of the rule_count field: an MQTT Subscribe section (SPLC_RULE_FLASH_SUB_SIZE
  * bytes = 8 blocks x 88 used registers, big-endian as on the wire, the 40 reserved registers of a
  * block are not stored; plc_mqtt_sub.h) follows
  * the tag-type section -- the LAST section, so a build with SPLC_MQTT_SUB_ENABLE=0
- * moves no offset (layout: header | rules | FB | MQTT | MB | TYPES | SUB). Only a
+ * moves no offset (layout: header | rules | FB | MQTT | SUB | EXT). Only a
  * build with SPLC_MQTT_SUB_ENABLE=1 knows this flag; a build with it 0 keeps bit 10
  * in its count mask (same downgrade rule as the other flags). */
 #define SPLC_RULE_FLASH_SUB_FLAG          0x0400U /* bit 10 of the rule_count field: MQTT Subscribe section present */
 #define SPLC_RULE_FLASH_SUB_SIZE          1408U   /* 8 x 88 registers x 2 B; cross-checked against PLC_MQTT_SUB_FLASH_SIZE in plc_rule_flash.c */
 
-/* Bit 9 of the rule_count field: an MB_WRITE section (SPLC_RULE_FLASH_MBW_SIZE bytes =
- * 4 blocks x 64 registers, big-endian as on the wire; plc_mbw.h) follows the MQTT
- * Subscribe section -- the LAST section, so a build with SPLC_MBW_ENABLE=0 moves no
- * offset (layout: header | rules | FB | MQTT | MB | TYPES | SUB | MBW). Only a build
- * with SPLC_MBW_ENABLE=1 knows this flag; a build with it 0 keeps bit 9 in its count
- * mask (same downgrade rule as the other flags). */
-#define SPLC_RULE_FLASH_MBW_FLAG          0x0200U /* bit 9 of the rule_count field: MB_WRITE section present */
-#define SPLC_RULE_FLASH_MBW_SIZE          512U    /* 4 x 128 B blocks; cross-checked against PLC_MBW_FLASH_SIZE in plc_rule_flash.c */
-
-/* Bit 8 of the rule_count field: a Zigbee configuration section
- * (SPLC_RULE_FLASH_ZIGBEE_SIZE bytes = registers 0x1700..0x171F, big-endian as on
- * the wire, 32 registers; SPLC-SPEC-ZIGBEE-006) follows the MB_WRITE section -- the
- * LAST section, so a build with SPLC_ZIGBEE_ENABLE=0 moves no offset (layout:
- * header | rules | FB | MQTT | MB | TYPES | SUB | MBW | ZIGBEE). The network key is
- * stored as written (plain, like the MQTT broker password); the PRESERVE_KEY bit is a
- * command and is never stored. Only a build with SPLC_ZIGBEE_ENABLE=1 knows this
- * flag; a build with it 0 keeps bit 8 in its count mask (same downgrade rule as the
- * other flags). With the flag owned the count mask is 0x00FF at most, enough for
- * MAX_RULES = 100. */
-#define SPLC_RULE_FLASH_ZIGBEE_FLAG       0x0100U /* bit 8 of the rule_count field: Zigbee configuration section present */
-#define SPLC_RULE_FLASH_ZIGBEE_SIZE       64U     /* 32 registers; must be cross-checked against the Zigbee module's flash size once it exists */
-
-/* Bit 7 of the rule_count field: an MQTT Last Will section (SPLC_RULE_FLASH_WILL_SIZE bytes =
- * registers 0x0E60..0x0E7F, big-endian as on the wire, 32 registers; SPLC-SPEC-MQTT-004) follows
- * the ZIGBEE section -- the LAST section (layout: header | rules | FB | MQTT | MB | TYPES | SUB |
- * MBW | ZIGBEE | WILL). It is a section of its own because the MQTT section has no room:
- * its broker image is 84 config registers + 12 reserved zero registers, which plc_mqtt_import()
- * insists on, and growing it would change the meaning of every record already in Flash.
- * The section is written ONLY when the Will is not all-zero (plc_mqtt_will_is_default() == false),
- * so a device that never uses the Last Will keeps writing records byte-identical to the ones
- * before this section existed (no downgrade problem for it, no extra bytes). Absent flag = Will
- * all-zero = disabled. Only a build with SPLC_MQTT_ENABLE=1 knows this flag; a build with it 0
- * keeps bit 7 in its count mask (same downgrade rule as the other flags). */
-#define SPLC_RULE_FLASH_WILL_FLAG         0x0080U /* bit 7 of the rule_count field: Last Will section present */
-#define SPLC_RULE_FLASH_WILL_SIZE         64U     /* 32 registers; cross-checked against PLC_MQTT_WILL_FLASH_SIZE in plc_rule_flash.c */
-
-/* Phase 2 EXTENSION section (NOT built, NOT run on a board yet). It sits after the WILL section, i.e. at
- * the very end of the record (layout: header | rules | FB | MQTT | MB | TYPES | SUB | MBW | ZIGBEE | WILL |
- * EXT). It has no flag bit of its own: the rule_count field has none left. It is announced by the
+/* Phase 2 EXTENSION section (NOT built, NOT run on a board yet). It sits after the SUB section, i.e. at
+ * the very end of the record (layout: header | rules | FB | MQTT | SUB | EXT). It has no flag bit of its own: the rule_count field has none left. It is announced by the
  * combination (bit 15, bit 14) = (0, 1) of the rule_count field:
  *     (1,0)  FB present, legacy 112-byte image     (old records)
  *     (1,1)  FB present, V2 128-byte image         (every record written so far, 0xC000)
@@ -419,47 +373,12 @@ _Static_assert(SPLC_RETAIN_PAGE_SIZE * SPLC_RETAIN_PAGES_PER_SECTOR <= SPLC_FLAS
 #define SPLC_RULE_FLASH_MQTT_RESERVE      0U
 #define SPLC_RULE_FLASH_MQTT_OWNED_FLAG   0U
 #endif
-#if SPLC_MBM_ENABLE
-#define SPLC_RULE_FLASH_MB_RESERVE        SPLC_RULE_FLASH_MB_SIZE
-#define SPLC_RULE_FLASH_MB_OWNED_FLAG     SPLC_RULE_FLASH_MB_FLAG
-#else
-#define SPLC_RULE_FLASH_MB_RESERVE        0U
-#define SPLC_RULE_FLASH_MB_OWNED_FLAG     0U
-#endif
-#if SPLC_REAL_ENABLE
-#define SPLC_RULE_FLASH_TYPES_RESERVE     SPLC_RULE_FLASH_TYPES_SIZE
-#define SPLC_RULE_FLASH_TYPES_OWNED_FLAG  SPLC_RULE_FLASH_TYPES_FLAG
-#else
-#define SPLC_RULE_FLASH_TYPES_RESERVE     0U
-#define SPLC_RULE_FLASH_TYPES_OWNED_FLAG  0U
-#endif
 #if SPLC_MQTT_SUB_ENABLE
 #define SPLC_RULE_FLASH_SUB_RESERVE       SPLC_RULE_FLASH_SUB_SIZE
 #define SPLC_RULE_FLASH_SUB_OWNED_FLAG    SPLC_RULE_FLASH_SUB_FLAG
 #else
 #define SPLC_RULE_FLASH_SUB_RESERVE       0U
 #define SPLC_RULE_FLASH_SUB_OWNED_FLAG    0U
-#endif
-#if SPLC_MBW_ENABLE
-#define SPLC_RULE_FLASH_MBW_RESERVE       SPLC_RULE_FLASH_MBW_SIZE
-#define SPLC_RULE_FLASH_MBW_OWNED_FLAG    SPLC_RULE_FLASH_MBW_FLAG
-#else
-#define SPLC_RULE_FLASH_MBW_RESERVE       0U
-#define SPLC_RULE_FLASH_MBW_OWNED_FLAG    0U
-#endif
-#if SPLC_ZIGBEE_ENABLE
-#define SPLC_RULE_FLASH_ZIGBEE_RESERVE    SPLC_RULE_FLASH_ZIGBEE_SIZE
-#define SPLC_RULE_FLASH_ZIGBEE_OWNED_FLAG SPLC_RULE_FLASH_ZIGBEE_FLAG
-#else
-#define SPLC_RULE_FLASH_ZIGBEE_RESERVE    0U
-#define SPLC_RULE_FLASH_ZIGBEE_OWNED_FLAG 0U
-#endif
-#if SPLC_MQTT_ENABLE
-#define SPLC_RULE_FLASH_WILL_RESERVE      SPLC_RULE_FLASH_WILL_SIZE   /* worst case: the section is optional per record */
-#define SPLC_RULE_FLASH_WILL_OWNED_FLAG   SPLC_RULE_FLASH_WILL_FLAG
-#else
-#define SPLC_RULE_FLASH_WILL_RESERVE      0U
-#define SPLC_RULE_FLASH_WILL_OWNED_FLAG   0U
 #endif
 /* Worst-case bytes of the EXT section for THIS build: the header plus every segment whose feature is
  * compiled in (0 when none is: then the build has no EXT section at all). The section itself is optional
@@ -471,12 +390,85 @@ _Static_assert(SPLC_RETAIN_PAGE_SIZE * SPLC_RETAIN_PAGES_PER_SECTOR <= SPLC_FLAS
 #endif
 #define SPLC_RULE_FLASH_EXT_SEGS_RESERVE  (SPLC_RULE_FLASH_EXT_PULSE_RESERVE)
 #define SPLC_RULE_FLASH_EXT_RESERVE       ((SPLC_RULE_FLASH_EXT_SEGS_RESERVE) != 0U ? (SPLC_RULE_FLASH_EXT_HDR_SIZE + SPLC_RULE_FLASH_EXT_SEGS_RESERVE) : 0U)
-/* The real rule count: bits 0..13 minus the flags this build owns
- * (0x3FFF; minus bit 13 with MQTT, bit 12 with MBM, bit 11 with REAL, bit 10 with MQTT SUB, bit 9 with MB_WRITE, bit 8 with Zigbee, bit 7 with MQTT = the Last Will section; with every flag owned the mask is 0x007F = 127 rules, MAX_RULES is at most 100). */
-#define SPLC_RULE_FLASH_COUNT_MASK        ((uint16_t)(0x3FFFU & ~(SPLC_RULE_FLASH_MQTT_OWNED_FLAG | SPLC_RULE_FLASH_MB_OWNED_FLAG | SPLC_RULE_FLASH_TYPES_OWNED_FLAG | SPLC_RULE_FLASH_SUB_OWNED_FLAG | SPLC_RULE_FLASH_MBW_OWNED_FLAG | SPLC_RULE_FLASH_ZIGBEE_OWNED_FLAG | SPLC_RULE_FLASH_WILL_OWNED_FLAG)))
-#define SPLC_RULE_FLASH_RECORD_MAX_SIZE   (SPLC_RULE_FLASH_HEADER_SIZE + (uint32_t)MAX_RULES * SPLC_RULE_FLASH_RECORD_WIRE_SIZE + SPLC_RULE_FLASH_FB_SIZE + SPLC_RULE_FLASH_MQTT_RESERVE + SPLC_RULE_FLASH_MB_RESERVE + SPLC_RULE_FLASH_TYPES_RESERVE + SPLC_RULE_FLASH_SUB_RESERVE + SPLC_RULE_FLASH_MBW_RESERVE + SPLC_RULE_FLASH_ZIGBEE_RESERVE + SPLC_RULE_FLASH_WILL_RESERVE + SPLC_RULE_FLASH_EXT_RESERVE) /* 3336 bytes at MAX_RULES = 100 (+1220 with SPLC_MQTT_ENABLE=1, +640 with SPLC_MBM_ENABLE=1, +128 with SPLC_REAL_ENABLE=1, +1408 with SPLC_MQTT_SUB_ENABLE=1, +512 with SPLC_MBW_ENABLE=1, +64 with SPLC_ZIGBEE_ENABLE=1, +64 with SPLC_MQTT_ENABLE=1 for the optional Last Will section, +260 for the optional EXT section with SPLC_PULSE_ENABLE=1: 4 B header + 256 PULSE; 7632 with everything on) */
+/* The real rule count: bits 0..13 minus the flags this build owns (0x3FFF; minus bit 13 with MQTT, bit 10 with
+ * MQTT SUB; 0x1BFF at most, MAX_RULES is at most 100). */
+#define SPLC_RULE_FLASH_COUNT_MASK        ((uint16_t)(0x3FFFU & ~(SPLC_RULE_FLASH_MQTT_OWNED_FLAG | SPLC_RULE_FLASH_SUB_OWNED_FLAG)))
+#define SPLC_RULE_FLASH_RECORD_MAX_SIZE   (SPLC_RULE_FLASH_HEADER_SIZE + (uint32_t)MAX_RULES * SPLC_RULE_FLASH_RECORD_WIRE_SIZE + SPLC_RULE_FLASH_FB_SIZE + SPLC_RULE_FLASH_MQTT_RESERVE + SPLC_RULE_FLASH_SUB_RESERVE + SPLC_RULE_FLASH_EXT_RESERVE) /* 3336 bytes at MAX_RULES = 100 (+1220 with SPLC_MQTT_ENABLE=1, +1408 with SPLC_MQTT_SUB_ENABLE=1, +260 for the optional EXT section with SPLC_PULSE_ENABLE=1: 4 B header + 256 PULSE; 6224 with everything on) */
 _Static_assert(SPLC_RULE_FLASH_RECORD_MAX_SIZE <= SPLC_FLASH_RULE_TABLE_SIZE,
                "a rule record must fit in SPLC_FLASH_STORE_RULE_NUM sectors");
+
+/*
+ * Config record (flash layout v2.1; services/plc_config_flash/plc_config_flash.h)
+ * ---------------------------------------------------------------------------
+ * ONE copy in the Config region (SPLC_FLASH_CONFIG_ADDR, config_num sectors). It is written LAST of a
+ * Deploy (Payload, then Rule, then Config) and is tied to the Rule record by deploy_id = the Rule
+ * record's seq_num. Layout, big-endian, header = ONE 16-byte quad-word programmed LAST:
+ *
+ *   offset 0..3    uint32_t deploy_id  seq_num of the Rule record it was saved with (never 0)
+ *   offset 4..5    uint16_t magic      SPLC_CONFIG_FLASH_MAGIC
+ *   offset 6..7    uint16_t crc16      CRC-16/MODBUS over header + body, this field counted as 0
+ *   offset 8..9    uint16_t ver        SPLC_CONFIG_FLASH_VER
+ *   offset 10..11  uint16_t flags      SPLC_CONFIG_FLASH_BIT_*: which sections follow
+ *   offset 12..13  uint16_t body_len   bytes after the header (sum of the sections present)
+ *   offset 14..15  reserved            written as 0, inside the CRC
+ *   offset 16..    sections in flag-bit order: MB_READ | MB_WRITE | TYPES | ZIGBEE | WILL
+ *
+ * Sections hold the plc_*_export() images the Rule record used to carry. The broker stays in the
+ * Rule record (plc_mqtt_export() packs it together with the publish headers). The Last Will section
+ * is written only when a Will is configured (plc_mqtt_will_is_default() == false). A flag bit this
+ * build does not know, a ver it does not know, or a body_len that disagrees with the flags makes
+ * the record invalid. A section whose feature is compiled out of the build that READS the record
+ * is stepped over (its size is known from the bit). */
+#define SPLC_CONFIG_FLASH_HEADER_SIZE     16U
+#define SPLC_CONFIG_FLASH_MAGIC           0x4346U /* 'C' 'F' */
+#define SPLC_CONFIG_FLASH_VER             1U
+
+#define SPLC_CONFIG_FLASH_BIT_MB          0x0001U /* MB_READ section (plc_mbm.h) */
+#define SPLC_CONFIG_FLASH_BIT_MBW         0x0002U /* MB_WRITE section (plc_mbw.h) */
+#define SPLC_CONFIG_FLASH_BIT_TYPES       0x0004U /* tag-type table (plc_tagtype.h) */
+#define SPLC_CONFIG_FLASH_BIT_ZIGBEE      0x0008U /* Zigbee port configuration (plc_zigbee.h) */
+#define SPLC_CONFIG_FLASH_BIT_WILL        0x0010U /* MQTT Last Will (plc_mqtt.h) */
+#define SPLC_CONFIG_FLASH_KNOWN_BITS      (SPLC_CONFIG_FLASH_BIT_MB | SPLC_CONFIG_FLASH_BIT_MBW | \
+                                           SPLC_CONFIG_FLASH_BIT_TYPES | SPLC_CONFIG_FLASH_BIT_ZIGBEE | \
+                                           SPLC_CONFIG_FLASH_BIT_WILL)
+
+#define SPLC_CONFIG_FLASH_MB_SIZE         640U    /* 4 x 128 B blocks + 128 B RS-485 port table; = PLC_MBM_FLASH_SIZE */
+#define SPLC_CONFIG_FLASH_MBW_SIZE        512U    /* 4 x 128 B blocks; = PLC_MBW_FLASH_SIZE */
+#define SPLC_CONFIG_FLASH_TYPES_SIZE      128U    /* one byte per tag; = PLC_TAGTYPE_FLASH_SIZE */
+#define SPLC_CONFIG_FLASH_ZIGBEE_SIZE     64U     /* 32 registers 0x1700..0x171F; = PLC_ZIGBEE_FLASH_SIZE */
+#define SPLC_CONFIG_FLASH_WILL_SIZE       64U     /* 32 registers 0x0E60..0x0E7F; = PLC_MQTT_WILL_FLASH_SIZE */
+
+/* Worst-case body bytes of THIS build: the sections of every feature that is compiled in. */
+#if SPLC_MBM_ENABLE
+#define SPLC_CONFIG_FLASH_MB_RESERVE      SPLC_CONFIG_FLASH_MB_SIZE
+#else
+#define SPLC_CONFIG_FLASH_MB_RESERVE      0U
+#endif
+#if SPLC_MBW_ENABLE
+#define SPLC_CONFIG_FLASH_MBW_RESERVE     SPLC_CONFIG_FLASH_MBW_SIZE
+#else
+#define SPLC_CONFIG_FLASH_MBW_RESERVE     0U
+#endif
+#if SPLC_REAL_ENABLE
+#define SPLC_CONFIG_FLASH_TYPES_RESERVE   SPLC_CONFIG_FLASH_TYPES_SIZE
+#else
+#define SPLC_CONFIG_FLASH_TYPES_RESERVE   0U
+#endif
+#if SPLC_ZIGBEE_ENABLE
+#define SPLC_CONFIG_FLASH_ZIGBEE_RESERVE  SPLC_CONFIG_FLASH_ZIGBEE_SIZE
+#else
+#define SPLC_CONFIG_FLASH_ZIGBEE_RESERVE  0U
+#endif
+#if SPLC_MQTT_ENABLE
+#define SPLC_CONFIG_FLASH_WILL_RESERVE    SPLC_CONFIG_FLASH_WILL_SIZE
+#else
+#define SPLC_CONFIG_FLASH_WILL_RESERVE    0U
+#endif
+#define SPLC_CONFIG_FLASH_RECORD_MAX_SIZE (SPLC_CONFIG_FLASH_HEADER_SIZE + SPLC_CONFIG_FLASH_MB_RESERVE + \
+                                           SPLC_CONFIG_FLASH_MBW_RESERVE + SPLC_CONFIG_FLASH_TYPES_RESERVE + \
+                                           SPLC_CONFIG_FLASH_ZIGBEE_RESERVE + SPLC_CONFIG_FLASH_WILL_RESERVE) /* 1424 with everything on */
+_Static_assert(SPLC_CONFIG_FLASH_RECORD_MAX_SIZE <= SPLC_FLASH_CONFIG_SIZE,
+               "a config record must fit in SPLC_FLASH_STORE_CONFIG_NUM sectors");
 
 #endif // STM32H5_PLATFORM
 
