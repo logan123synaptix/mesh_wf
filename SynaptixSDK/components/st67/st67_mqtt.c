@@ -90,14 +90,9 @@ static st67_mqtt_status_t copy_str(uint8_t *dst, size_t dst_size, const char *sr
 /* TEMPORARY board diagnostic (remove when the measurement is done; see the two switches below).
  *   ST67_MQTT_DIAG_NOCUT    1: client id / user name / password go to W6X_MQTT_Configure() uncut (up to the
  *                              vendor's 31 characters) and send_long() is skipped. Whether Configure fails
- *                              tells which fields the module refuses above 23 characters.
- *   ST67_MQTT_DIAG_SHORTSET 1: after a good Configure, send AT+MQTTUSERNAME=0,"abc" (3 characters) and log
- *                              its status: does the module's own set command work at all. */
+ *                              tells which fields the module refuses above 23 characters. */
 #ifndef ST67_MQTT_DIAG_NOCUT
 #define ST67_MQTT_DIAG_NOCUT    1
-#endif
-#ifndef ST67_MQTT_DIAG_SHORTSET
-#define ST67_MQTT_DIAG_SHORTSET 1
 #endif
 
 static void copy_cut(uint8_t *dst, size_t dst_size, const char *src)
@@ -390,19 +385,7 @@ st67_mqtt_status_t st67_mqtt_connect(const st67_mqtt_config_t *cfg, uint32_t tim
                       "configuration)", (int)conf);
         return ST67_MQTT_ERR_VENDOR;
     }
-#if ST67_MQTT_DIAG_NOCUT
-    log_warn(TAG, "diag: Configure OK with client=%u user=%u pass=%u chars uncut",
-             (unsigned)strlen((const char *)s_vendor_cfg.MQClientId),
-             (unsigned)strlen((const char *)s_vendor_cfg.MQUserName),
-             (unsigned)strlen((const char *)s_vendor_cfg.MQUserPwd));
-#if ST67_MQTT_DIAG_SHORTSET
-    {
-        static char short_cmd[] = "AT+MQTTUSERNAME=0,\"abc\"";
-        const W6X_Status_t ss = W6X_ExeATCommand(short_cmd);
-        log_warn(TAG, "diag: AT+MQTTUSERNAME=0,\"abc\" -> status %d", (int)ss);
-    }
-#endif
-#else
+#if !ST67_MQTT_DIAG_NOCUT
     if (!send_long("AT+MQTTCLIENTID", cfg->client_id)) {
         probe_short_clientid();
         return ST67_MQTT_ERR_VENDOR;
