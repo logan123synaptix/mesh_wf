@@ -69,8 +69,8 @@ void Error_Handler(void);
 #define ST67CS_GPIO_Port GPIOA
 #define ST67W_RDY_Pin GPIO_PIN_0
 #define ST67W_RDY_GPIO_Port GPIOB
-#define ST67W_32K_Pin GPIO_PIN_1
-#define ST67W_32K_GPIO_Port GPIOB
+#define ST67_EN_Pin GPIO_PIN_1
+#define ST67_EN_GPIO_Port GPIOB
 #define ST67W_Wakeup_Pin GPIO_PIN_2
 #define ST67W_Wakeup_GPIO_Port GPIOB
 #define IN4_Pin GPIO_PIN_10
@@ -91,9 +91,6 @@ void Error_Handler(void);
 #define OUT2_GPIO_Port GPIOB
 #define OUT3_Pin GPIO_PIN_8
 #define OUT3_GPIO_Port GPIOB
-
-#define ST67_EN_GPIO_Port GPIOB
-#define ST67_EN_Pin       GPIO_PIN_1 
 
 /* USER CODE BEGIN Private defines */
 

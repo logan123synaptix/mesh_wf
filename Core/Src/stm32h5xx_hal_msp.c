@@ -76,7 +76,7 @@ void HAL_MspInit(void)
 
   /** PVD Configuration
   */
-  sConfigPVD.PVDLevel = PWR_PVDLEVEL_4;
+  sConfigPVD.PVDLevel = PWR_PVDLEVEL_5;
   sConfigPVD.Mode = PWR_PVD_MODE_IT_RISING_FALLING;
   HAL_PWR_ConfigPVD(&sConfigPVD);
 

@@ -56,7 +56,7 @@ void MX_GPIO_Init(void)
   HAL_GPIO_WritePin(GPIOA, ST67CS_Pin|RS485_RDE_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOB, ST67W_32K_Pin|ST67W_Wakeup_Pin|OUT4_Pin|OUT1_Pin
+  HAL_GPIO_WritePin(GPIOB, ST67_EN_Pin|ST67W_Wakeup_Pin|OUT4_Pin|OUT1_Pin
                           |OUT2_Pin|OUT3_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pins : LED1_Pin LED2_Pin LED3_Pin */
@@ -85,12 +85,12 @@ void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   HAL_GPIO_Init(ST67W_RDY_GPIO_Port, &GPIO_InitStruct);
 
-  /*Configure GPIO pin : ST67W_32K_Pin */
-  GPIO_InitStruct.Pin = ST67W_32K_Pin;
+  /*Configure GPIO pin : ST67_EN_Pin */
+  GPIO_InitStruct.Pin = ST67_EN_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_PULLUP;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(ST67W_32K_GPIO_Port, &GPIO_InitStruct);
+  HAL_GPIO_Init(ST67_EN_GPIO_Port, &GPIO_InitStruct);
 
   /*Configure GPIO pin : ST67W_Wakeup_Pin */
   GPIO_InitStruct.Pin = ST67W_Wakeup_Pin;
