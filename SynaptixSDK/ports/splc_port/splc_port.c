@@ -37,12 +37,6 @@
 
 static const char *TAG = "SPLC_PORT";
 
-#if SPLC_HOST_WIFI_TASK
-/* st67w611_ready_recover.c (libs/st67w611/port/src) */
-extern volatile uint32_t g_st67_ready_recover_count;
-extern volatile uint32_t g_st67_ready_recover_result;
-extern volatile uint32_t g_st67_ready_recover_rounds;
-#endif
 
 /* ------------------------------------------------------------------------ */
 /* ------------------------------------------------------------------------ */
@@ -254,11 +248,6 @@ static void host_bringup(void)
         s_st67_stage = ST67_STAGE_START;
         st = st67w611_start();
         s_st67_start_ms = HAL_GetTick() - s_st67_start_t0;
-        log_info(TAG, "st67w611_start returned %d after %u ms", (int)st, (unsigned)s_st67_start_ms);
-        log_info(TAG, "ready_recover: ran %u time(s), last result %u (1 ok, 2 AT+RST failed, 3 no ready, "
-                      "4 AT answers), rounds %u",
-                 (unsigned)g_st67_ready_recover_count, (unsigned)g_st67_ready_recover_result,
-                 (unsigned)g_st67_ready_recover_rounds);
     }
     s_st67_last_status = (int32_t)st;
     s_st67_ok = (st == ST67W611_OK);
