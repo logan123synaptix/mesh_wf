@@ -1,0 +1,1 @@
+-Chúng ta sẽ định nghĩa tổng size flash của cả rule + config 

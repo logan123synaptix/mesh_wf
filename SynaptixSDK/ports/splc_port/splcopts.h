@@ -81,8 +81,6 @@
 /* The ST67 task (Wi-Fi/MQTT) has not finished a loop pass for this long: Wi-Fi and MQTT are reported
  * STALLED instead of the last cached "connected" (splc_indicators_port.c). 0 = off. */
 #define SPLC_IND_NET_STALE_MS         45000U
-/* Wi-Fi credentials survive a power cycle: stored by splc_wifi_store.c (one Flash sector). */
-#define SPLC_HOST_WIFI_PERSIST        1
 
 /* App link transports served at once: slot 0 = USB-CDC (board), slot 1 = Modbus TCP slave over the
  * ST67 module (components/st67/st67_modbus_tcp.c, registered in splc_host_init, phase 2). */
