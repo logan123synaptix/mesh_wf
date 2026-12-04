@@ -23,11 +23,19 @@
 #include "task.h"
 #include "timers.h"
 
+#if !ST67_NON_OS   /* no FreeRTOS: the shim FromISR calls have no priority limit */
 _Static_assert(ST67_RDY_IRQ_PRIORITY >= configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY,
                "RDY EXTI priority is above configMAX_SYSCALL_INTERRUPT_PRIORITY: "
                "the vendor ISR path calls FreeRTOS FromISR functions");
+#endif
 _Static_assert(ST67_SPI_MAX_XFER >= 1536U && ST67_SPI_MAX_XFER <= 65535U,
                "ST67_SPI_MAX_XFER must cover a Wi-Fi frame and fit uint16_t");
+
+#if ST67_NON_OS
+#define ST67_TICK_FROM_ISR()   xTaskGetTickCount()   /* HAL_GetTick(): safe in an ISR */
+#else
+#define ST67_TICK_FROM_ISR()   xTaskGetTickCountFromISR()
+#endif
 
 /* ------------------------------------------------------------------ state */
 
@@ -74,11 +82,15 @@ static sx_gpio_pin_t   s_cs_pin = { ST67SPI_CS_PORT, ST67SPI_CS_PIN, SX_GPIO_MOD
 
 static void delay_ms_os(uint32_t ms)
 {
+#if ST67_NON_OS
+    vTaskDelay(pdMS_TO_TICKS(ms));   /* waits while running the pump (nos_rtos.h) */
+#else
     if (xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) {
         vTaskDelay(pdMS_TO_TICKS(ms));
     } else {
         HAL_Delay(ms);
     }
+#endif
 }
 
 /* ------------------------------------------------------------------- pins */
@@ -210,7 +222,7 @@ void meshwf_st67_port_on_rdy_edge(uint16_t gpio_pin, bool rising)
     }
     if (rising) {
         if (s_diag.first_rise_tick == 0U) {
-            s_diag.first_rise_tick = (uint32_t)xTaskGetTickCountFromISR();
+            s_diag.first_rise_tick = (uint32_t)ST67_TICK_FROM_ISR();
         }
         s_diag.rdy_rising++;
         st67w611_port_notify_ready_rising();

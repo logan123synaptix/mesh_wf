@@ -23,8 +23,9 @@
  * 5 min). One erase of the 54-page log sector per ~54 saves. */
 #define RETAIN_SNAPSHOT_PERIOD_MS     (10U*60U*1000U)
 
-/* FreeRTOS: SynaptixSDK/ports/splc_port creates the one engine task. */
-#define SX_OS_USE_FREERTOS            1
+/* No OS (branch non_os): main() runs app_init() then app_run() in a loop; the engine is a pump step
+ * (SynaptixSDK/ports/splc_port). sx_os_* is only a switch: TinyUSB runs with CFG_TUSB_OS = OPT_OS_NONE. */
+#define SX_OS_USE_FREERTOS            0
 
 /* App link (rules, tags, config): 1 = USB-CDC through SimplePLC's own TinyUSB
  * (port/usb, CubeMX USB_DRD_FS), 0 = RS485 Modbus RTU slave on USART1 (DE = PA15).
@@ -84,7 +85,7 @@
 #define SPLC_HOST_WIFI_PERSIST        1
 
 /* App link transports served at once: slot 0 = USB-CDC (board), slot 1 = Modbus TCP slave over the
- * ST67 module (components/st67/st67_modbus_tcp.c, registered in splc_task). */
+ * ST67 module (components/st67/st67_modbus_tcp.c, registered in splc_host_init, phase 2). */
 #define SPLC_MODBUS_MAX_TRANSPORTS    2
 
 #define SPLC_SYSTAG_ENABLE            1

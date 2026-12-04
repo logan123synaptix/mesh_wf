@@ -1,19 +1,23 @@
-#include "main.h"                    /* NVIC_SystemReset (host_board_reset) */
+#include "main.h"                    /* NVIC_SystemReset (host_board_reset), HAL_GetTick */
 #include "splc_port.h"
 #include "splc_wifi_port.h"
 #include "splc_rtc_port.h"
 #include "splc_indicators_port.h"
 #include "splc_boot_button_port.h"   /* PA0 held 7 s -> system bootloader (DFU) */
-#include "splc_wdt_port.h"           /* IWDG supervisor (SPLC_WDG_ENABLE), channel NET of the ST67 task */
+#include "splc_wdt_port.h"           /* IWDG supervisor (SPLC_WDG_ENABLE), channel NET of the ST67 state machine */
 #include "sx_mqtt.h"
-#include "st67_modbus_tcp.h"   /* Modbus TCP slave over the ST67 sockets */
+#if SPLC_MODBUS_TCP
+#include "st67_modbus_tcp.h"   /* Modbus TCP slave over the ST67 sockets (phase 2: not built yet) */
+#endif
 
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
 
-#include "FreeRTOS.h"
+#include "FreeRTOS.h"          /* the non-OS shim (libs/st67w611/port/nos/include): vTaskDelay = pumped wait */
 #include "task.h"
+#include "nos_rtos.h"
+#include "nos_vendor.h"       /* nos_vendor_adapt_all() */
 
 #include "plc_engine.h"
 #include "plc_modbus_cfg.h"
@@ -41,10 +45,12 @@ extern volatile uint32_t g_st67_ready_recover_rounds;
 #endif
 
 /* ------------------------------------------------------------------------ */
-/* configASSERT capture (see Core/Inc/FreeRTOSConfig.h, USER CODE 1)           */
-/* Plain globals, no logging: the failing assert may itself be in the log      */
-/* queue path. After a hang: nm | findstr g_splc_assert, then -r32 <addr> 4    */
-/* gives {magic, file ptr, line, lr}; read the file string with -r8 <ptr> 64.  */
+/* ------------------------------------------------------------------------ */
+/* Assert capture (the shim's configASSERT calls nos_assert_failed, nos_rtos.c)  */
+/* Plain globals, no logging: the failing assert may itself be in the log path.  */
+/* After a hang: nm | findstr g_splc_assert, then -r32 <addr> 4 gives            */
+/* {magic, file ptr, line, lr}; read the file string with -r8 <ptr> 64. The IWDG  */
+/* then resets the board.                                                        */
 /* ------------------------------------------------------------------------ */
 
 typedef struct {
@@ -56,38 +62,16 @@ typedef struct {
 
 splc_assert_info_t g_splc_assert;
 
-void splc_assert_failed(const char *file, int line)
+/* Overrides the weak nos_assert_failed() of the shim. */
+void nos_assert_failed(const char *file, int line)
 {
-    taskDISABLE_INTERRUPTS();
+    __disable_irq();
     g_splc_assert.file  = file;
     g_splc_assert.line  = (int32_t)line;
     g_splc_assert.lr    = (uint32_t)(uintptr_t)__builtin_return_address(0);
     g_splc_assert.magic = 0xA55E7700U;
     for (;;) {
     }
-}
-
-/* Wait of the ST67 task loop. With MQTT on, the same loop sends the queued publishes (one per
- * pass), so it runs faster; the Wi-Fi worker works off timestamps, not pass counts. */
-#ifndef SPLC_HOST_ST67_LOOP_MS
-#if SPLC_MQTT_ENABLE
-#define SPLC_HOST_ST67_LOOP_MS   50U
-#else
-#define SPLC_HOST_ST67_LOOP_MS   250U
-#endif
-#endif
-
-/* ------------------------------------------------------------------------ */
-/* Start hook (see splc_port.h)                                              */
-/* ------------------------------------------------------------------------ */
-
-extern void MX_FREERTOS_Init(void);
-extern void __real_MX_FREERTOS_Init(void);
-
-void __wrap_MX_FREERTOS_Init(void)
-{
-    __real_MX_FREERTOS_Init();
-    (void)splc_host_start();
 }
 
 /* ------------------------------------------------------------------------ */
@@ -137,178 +121,52 @@ static bool systag_comm_ok(void)
 #endif
 
 /* ------------------------------------------------------------------------ */
-/* Engine task                                                               */
+/* Engine step (was the SPLC task)                                           */
 /* ------------------------------------------------------------------------ */
 
-static void splc_task(void *arg)
+/* Runs from nos_pump(): once per app_run() pass and in every wait of a blocking ST67 call. The pump skips it
+ * while it is already running, so it is never re-entered. It must not wait for anything another step produces.
+ * sx_mqtt_pump() only moves data between mailboxes (no ST67 call), so it is safe while an ST67 command is
+ * waiting further down the stack. */
+static void engine_step(void *arg)
 {
     (void)arg;
-
-    sx_mqtt_init();      /* register the publish callback BEFORE the engine starts (plc_mqtt.h) */
-    plc_engine_init();   /* board_hw_init() runs inside: log UART, DI/DO, RS485 link */
-    splc_wdt_port_boot_report();   /* reset cause + IWDG settings (needs the logger) */
-#if SPLC_SYSTAG_ENABLE && (SPLC_SYSTAG_COMM_SRC != 0)
-    plc_systag_set_comm_ok_fn(systag_comm_ok);   /* before the first scan; without it SYS_COMM_OK = 1 */
-    log_info(TAG, "System Tags: SYS_COMM_OK source = %d (1 = Wi-Fi IP, 2 = MQTT connected)",
-             (int)SPLC_SYSTAG_COMM_SRC);
-#elif SPLC_SYSTAG_ENABLE
-    log_info(TAG, "System Tags: no SYS_COMM_OK source registered, SYS_COMM_OK = 1");
-#endif
-    splc_rtc_port_init();    /* external RTC (I2C1): chip init + plc_rtc hooks, before the first scan */
-    splc_wifi_port_init();   /* register the Wi-Fi ops (0x1300 block); the ST67 task does the work */
-    splc_indicators_port_init();   /* 3 LEDs; the library closes its table at the first scan */
-
-    /* Modbus TCP slave: second App-link transport next to USB. Must be called from this task,
-     * after plc_engine_init() (plc_modbus_cfg is single-threaded). The two MBTCP tasks wait for
-     * a Wi-Fi IP, so nothing happens on the network until the ST67 task has connected. */
-    {
-        modbus_transport_t tcp_tr;
-        if (!st67_modbus_tcp_create(&tcp_tr, splc_wifi_port_has_ip)) {
-            log_error(TAG, "Modbus TCP: create failed, TCP slave is off");
-        } else if (!plc_modbus_cfg_add_transport(&tcp_tr)) {
-            log_error(TAG, "Modbus TCP: plc_modbus_cfg_add_transport failed");
-        } else {
-            log_info(TAG, "Modbus TCP slave registered as App-link transport");
-        }
-    }
-
-    for (;;) {
-        plc_engine_poll();
-        sx_mqtt_pump((uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS));
-        splc_boot_button_poll((uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS));
-        vTaskDelay(pdMS_TO_TICKS(1U));
-    }
+    const uint32_t now = HAL_GetTick();
+    plc_engine_poll();
+    sx_mqtt_pump(now);
+    splc_boot_button_poll(now);
 }
 
 /* ------------------------------------------------------------------------ */
-/* Wi-Fi bring-up task                                                       */
+/* ST67 state machine (was the Wi-Fi task)                                   */
 /* ------------------------------------------------------------------------ */
 
 #if SPLC_HOST_WIFI_TASK
-
-/* ---- bring-up diagnosis without a debugger -----------------------------------------
- * wifi_task records where it is (s_st67_stage) and ST67dbg, a low priority task, prints
- * it once a second together with: pins, RDY edge counters, SPI transfer counters, the
- * vendor SPI engine counters and the state / stack headroom of the tasks involved.
- * It does not touch the driver and never blocks on it, so it keeps reporting while
- * the bring-up task is stuck inside the vendor code. */
-#ifndef SPLC_HOST_ST67_DIAG
-#define SPLC_HOST_ST67_DIAG        1
-#endif
-/* Above every ST67 / SPI task (Modem_Process 8, spi_xfer_engine 7) so that a task stuck in a
- * loop cannot starve it: if the DIAG lines keep coming, nothing is spinning at a higher
- * priority and a task showing READY with growing cpu= is the spinner. If they stop too,
- * interrupts are off (assert) or the core faulted. */
-#ifndef SPLC_HOST_ST67_DIAG_PRIO
-#define SPLC_HOST_ST67_DIAG_PRIO   20U
-#endif
-#ifndef SPLC_HOST_ST67_DIAG_MS
-#define SPLC_HOST_ST67_DIAG_MS     1000U
-#endif
 
 enum {
     ST67_STAGE_IDLE = 0,
     ST67_STAGE_PROBE,      /* waiting for the module on RDY */
     ST67_STAGE_INIT,       /* st67w611_init() */
-    ST67_STAGE_START,      /* st67w611_start(): W6X_Init + Wi-Fi init (blocking) */
-    ST67_STAGE_READY,
-    ST67_STAGE_FAILED,
+    ST67_STAGE_START,      /* st67w611_start(): W6X_Init + Wi-Fi init (blocking, pumped) */
+    ST67_STAGE_READY,      /* SERVICE state */
+    ST67_STAGE_FAILED,     /* bring-up failed: SERVICE state without MQTT */
 };
+
+/* Bring-up diagnosis without a debugger: read with the debugger / SWV. */
 static volatile uint8_t  s_st67_stage;
 static volatile int32_t  s_st67_last_status;
 static volatile uint32_t s_st67_start_t0;     /* ms tick when st67w611_start() was called */
 static volatile uint32_t s_st67_start_ms;     /* how long it took (0 = still running) */
 
-static inline uint32_t now_ms(void)
-{
-    return (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
-}
+typedef enum { HOST_PROBE = 0, HOST_BRINGUP, HOST_SERVICE } host_state_t;
+static host_state_t s_host_state = HOST_PROBE;
+static uint32_t     s_probe_next_ms;
+static bool         s_probe_absent_logged;
+static bool         s_st67_ok;                /* st67w611_start() returned OK: MQTT may run */
 
-#if SPLC_HOST_ST67_DIAG
-static const char *task_state_str(eTaskState st)
-{
-    switch (st) {
-    case eRunning:   return "RUN";
-    case eReady:     return "READY";
-    case eBlocked:   return "BLOCKED";
-    case eSuspended: return "SUSP";
-    case eDeleted:   return "DEL";
-    default:         return "?";
-    }
-}
-
-static void st67_diag_task(void *arg)
-{
-    (void)arg;
-    static TaskStatus_t ts[24];
-    static const char *const watch[] = { "Modem_Process", "spi_xfer_engine", "ST67", "SPLC" };
-    uint32_t after_end = 0U;
-
-    for (;;) {
-        meshwf_st67_pins_t pins;
-        meshwf_st67_diag_t d;
-        memset(&d, 0, sizeof(d));
-        meshwf_st67_port_get_pins(&pins);
-        meshwf_st67_port_get_diag(&d);
-
-        log_debug(TAG, "DIAG t=%u stage=%u st=%d start_t0=%u start_ms=%u | pins rdy=%d en=%d boot=%d cs=%d",
-                 (unsigned)now_ms(), (unsigned)s_st67_stage, (int)s_st67_last_status,
-                 (unsigned)s_st67_start_t0, (unsigned)s_st67_start_ms,
-                 (int)pins.rdy, (int)pins.en, (int)pins.boot, (int)pins.cs);
-        log_debug(TAG, "DIAG port edge r=%u f=%u xfer=%u to=%u err=%u en_rel=%u rise1=%u gate=%u wait=%u thr=%u where=%u len=%u",
-                 (unsigned)d.rdy_rising, (unsigned)d.rdy_falling, (unsigned)d.transfers,
-                 (unsigned)d.timeouts, (unsigned)d.errors,
-                 (unsigned)d.en_release_tick, (unsigned)d.first_rise_tick,
-                 (unsigned)d.gate_open_tick, (unsigned)d.gate_wait_ms,
-                 (unsigned)d.throttled, (unsigned)d.where, (unsigned)d.last_len);
-        if (d.vendor_ok != 0U) {
-            log_debug(TAG, "DIAG vspi tx=%u rx=%u DROP=%u ioerr=%u hdr=%u txn_to=%u ack_to=%u mem=%u",
-                     (unsigned)d.v_tx_pkts, (unsigned)d.v_rx_pkts, (unsigned)d.v_rx_drop,
-                     (unsigned)d.v_io_err, (unsigned)d.v_hdr_err, (unsigned)d.v_wait_txn_to,
-                     (unsigned)d.v_wait_ack_to, (unsigned)d.v_mem_err);
-        }
-
-        UBaseType_t n = uxTaskGetSystemState(ts, (UBaseType_t)(sizeof(ts) / sizeof(ts[0])), NULL);
-        for (size_t w = 0U; w < sizeof(watch) / sizeof(watch[0]); w++) {
-            const char *state = "absent";
-            unsigned hwm = 0U;
-            unsigned cpu = 0U;
-            for (UBaseType_t i = 0U; i < n; i++) {
-                if (strcmp(ts[i].pcTaskName, watch[w]) == 0) {
-                    state = task_state_str(ts[i].eCurrentState);
-                    hwm = (unsigned)ts[i].usStackHighWaterMark;
-                    cpu = (unsigned)ts[i].ulRunTimeCounter;
-                    break;
-                }
-            }
-            log_debug(TAG, "DIAG task %s: %s, stack min free=%u words, cpu=%u", watch[w], state, hwm, cpu);
-        }
-        log_debug(TAG, "DIAG heap free=%u min_ever=%u",
-                 (unsigned)xPortGetFreeHeapSize(), (unsigned)xPortGetMinimumEverFreeHeapSize());
-
-        /* Report every second during the bring-up, then back off once it is over. */
-        uint32_t wait_ms = SPLC_HOST_ST67_DIAG_MS;
-        if (s_st67_stage == ST67_STAGE_READY || s_st67_stage == ST67_STAGE_FAILED) {
-            if (++after_end > 3U) {
-                wait_ms = 30000U;
-            }
-        }
-        vTaskDelay(pdMS_TO_TICKS(wait_ms));
-    }
-}
-#endif /* SPLC_HOST_ST67_DIAG */
-
-/* Vendor driver log -> the host logger, debug level. Runs in the vendor OutputTask.
- * TEMPORARY diagnostic: the raw AT traffic ("AT> command" / "AT< reply", W61_AT_LOG_ENABLE 1) is
- * raised to info so it is visible at SPLC_LOG_LEVEL 3. NOTE: this prints AT+MQTTUSERCFG and
- * AT+CWJAP IN CLEAR TEXT, including the MQTT password and the Wi-Fi password. Revert to log_debug
- * when done. */
+/* Vendor driver log -> the host logger, debug level. Runs from the log step (drained by the pump). */
 static void st67_vendor_log_out(const char *message)
 {
-    if (strncmp(message, "AT", 2) == 0) {
-        log_debug(TAG, "vendor: %s", message);
-        return;
-    }
     log_debug(TAG, "vendor: %s", message);
 }
 
@@ -316,7 +174,7 @@ static void st67_event_cb(st67w611_event_t event, void *event_data, void *user_c
 {
     (void)user_context;
     /* Runs in the vendor callback context: no blocking, no logging of long text.
-     * The Wi-Fi glue only copies a few values and wakes this task. */
+     * The Wi-Fi glue only copies a few values and sets a command bit. */
     splc_wifi_port_on_event(event, event_data);
 }
 
@@ -329,10 +187,39 @@ static st67w611_status_t st67_after_restart(void *context)
     return ST67W611_OK;
 }
 
-static void wifi_task(void *arg)
+/* PROBE: the presence gate. With no module fitted (RDY floating) the vendor driver must not be started: the
+ * board keeps running (USB link, rules, RS485) without Wi-Fi. Re-probed every 5 s, so a module that is still
+ * booting, or fitted later, is picked up. Never blocks. */
+static void host_probe(void)
 {
-    (void)arg;
+    s_st67_stage = ST67_STAGE_PROBE;
+    const uint32_t now = HAL_GetTick();
+    if ((int32_t)(now - s_probe_next_ms) < 0) {
+        plc_wdt_alive(SPLC_WDT_CH_NET);   /* no module fitted is not a fault: the re-probe state is alive */
+        splc_wifi_port_loop_tick();       /* indicator: the ST67 state machine is running */
+        return;
+    }
+    if (!meshwf_st67_module_present()) {
+        if (!s_probe_absent_logged) {
+            log_warn(TAG, "ST67 module not detected on RDY: Wi-Fi/MQTT off, re-probing every 5 s");
+            s_probe_absent_logged = true;
+        }
+        s_probe_next_ms = now + 5000U;
+        plc_wdt_alive(SPLC_WDT_CH_NET);
+        splc_wifi_port_loop_tick();
+        return;
+    }
+    if (s_probe_absent_logged) {
+        log_info(TAG, "ST67 module detected, starting the driver");
+    }
+    s_host_state = HOST_BRINGUP;
+}
 
+/* BRINGUP: st67w611_init() + st67w611_start() block for several seconds (start ~5.8 s). The shim pumps while
+ * they wait (engine, IWDG step, SPI/AT steps). While they run, host code reached from the pump must not call
+ * the ST67 facade: it returns BUSY. */
+static void host_bringup(void)
+{
     static const st67w611_lifecycle_hooks_t hooks = {
         .before_transport_restart = NULL,
         .after_transport_restart  = st67_after_restart,
@@ -353,39 +240,20 @@ static void wifi_task(void *arg)
         },
     };
 
-    /* Presence gate: with no module fitted (RDY floating) the vendor driver must not be
-     * started: the board keeps running (USB link, rules, RS485) without Wi-Fi. The probe is
-     * repeated every 5 s, so a module that is still booting, or fitted later, is picked up. */
-    bool absent_logged = false;
-    s_st67_stage = ST67_STAGE_PROBE;
-    while (!meshwf_st67_module_present()) {
-        if (!absent_logged) {
-            log_warn(TAG, "ST67 module not detected on RDY: Wi-Fi/MQTT off, re-probing every 5 s");
-            absent_logged = true;
-        }
-        plc_wdt_alive(SPLC_WDT_CH_NET);   /* no module fitted is not a fault: the re-probe loop is alive */
-        splc_wifi_port_loop_tick();       /* indicator: the ST67 task is running */
-        vTaskDelay(pdMS_TO_TICKS(5000U));
-    }
-    if (absent_logged) {
-        log_info(TAG, "ST67 module detected, starting the driver");
-    }
-
     /* Vendor logging must be set up before the driver runs: its log queue is NULL until then. */
     if (st67w611_vendor_log_init(st67_vendor_log_out) != ST67W611_OK) {
         log_error(TAG, "ST67 vendor log init failed (vendor messages will be lost)");
     }
 
-    /* st67w611_init() + st67w611_start() block for several seconds (start ~5.8 s): give channel NET
-     * room; plc_wdt_alive() below sets the normal deadline again once the bring-up is over. */
+    /* Give channel NET room; plc_wdt_alive() below sets the normal deadline again once the bring-up is over. */
     plc_wdt_grace(SPLC_WDT_CH_NET, SPLC_WDG_ST67_START_GRACE_MS);
     s_st67_stage = ST67_STAGE_INIT;
     st67w611_status_t st = st67w611_init(&cfg);
     if (st == ST67W611_OK) {
-        s_st67_start_t0 = now_ms();
+        s_st67_start_t0 = HAL_GetTick();
         s_st67_stage = ST67_STAGE_START;
         st = st67w611_start();
-        s_st67_start_ms = now_ms() - s_st67_start_t0;
+        s_st67_start_ms = HAL_GetTick() - s_st67_start_t0;
         log_info(TAG, "st67w611_start returned %d after %u ms", (int)st, (unsigned)s_st67_start_ms);
         log_info(TAG, "ready_recover: ran %u time(s), last result %u (1 ok, 2 AT+RST failed, 3 no ready, "
                       "4 AT answers), rounds %u",
@@ -393,7 +261,8 @@ static void wifi_task(void *arg)
                  (unsigned)g_st67_ready_recover_rounds);
     }
     s_st67_last_status = (int32_t)st;
-    if (st != ST67W611_OK) {
+    s_st67_ok = (st == ST67W611_OK);
+    if (!s_st67_ok) {
         s_st67_stage = ST67_STAGE_FAILED;
         log_error(TAG, "ST67 bring-up failed: %s", st67w611_status_string(st));
     } else {
@@ -401,58 +270,70 @@ static void wifi_task(void *arg)
         log_info(TAG, "ST67 READY");
         splc_wifi_port_set_ready(true);   /* from now on connect / scan are accepted */
     }
-
-    /* This task is also the worker of the SimplePLC Wi-Fi block: connect, scan and
-     * IP polling run in splc_wifi_port_service() (no extra task: the FreeRTOS heap
-     * is only configTOTAL_HEAP_SIZE). Bring-up aid: report heap and stack headroom. */
-#if SPLC_HOST_HEAP_LOG_MS
-    TickType_t next_log = xTaskGetTickCount();
-#endif
     plc_wdt_alive(SPLC_WDT_CH_NET);   /* bring-up over: back to the normal deadline */
     splc_wifi_port_loop_tick();
-    for (;;) {
-        splc_wifi_port_service(SPLC_HOST_ST67_LOOP_MS);
-        if (st == ST67W611_OK) {   /* MQTT client of the module: only after the bring-up */
-            sx_mqtt_service((uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS),
-                            splc_wifi_port_has_ip());
-        }
-#if !SPLC_WIFI_ENABLE
-        vTaskDelay(pdMS_TO_TICKS(250U));   /* the service call is a no-op without the Wi-Fi block */
-#endif
-#if SPLC_HOST_HEAP_LOG_MS
-        if ((int32_t)(xTaskGetTickCount() - next_log) >= 0) {
-            log_info(TAG, "heap free=%u min_ever=%u, ST67 stack min free=%u words",
-                     (unsigned)xPortGetFreeHeapSize(),
-                     (unsigned)xPortGetMinimumEverFreeHeapSize(),
-                     (unsigned)uxTaskGetStackHighWaterMark(NULL));
-            next_log = xTaskGetTickCount() + pdMS_TO_TICKS(SPLC_HOST_HEAP_LOG_MS);
-        }
-#endif
-        plc_wdt_alive(SPLC_WDT_CH_NET);   /* one full pass of the ST67 task loop */
-        splc_wifi_port_loop_tick();       /* indicator: LEDs report FAILED when this stops (SPLC_IND_NET_STALE_MS) */
-    }
+    s_host_state = HOST_SERVICE;
 }
+
+/* SERVICE: one pass = the worker of the SimplePLC Wi-Fi block (connect, scan, IP polling; it waits for a
+ * command at most SPLC_HOST_ST67_LOOP_MS, pumping) + the MQTT client of the module (only after a good
+ * bring-up). connect / scan / MQTT calls inside block for seconds but are pumped. */
+static void host_service(void)
+{
+    splc_wifi_port_service(SPLC_HOST_ST67_LOOP_MS);
+    if (s_st67_ok) {
+        sx_mqtt_service(HAL_GetTick(), splc_wifi_port_has_ip());
+    }
+#if !SPLC_WIFI_ENABLE
+    {   /* the service call is a no-op without the Wi-Fi block */
+        const uint32_t t0 = HAL_GetTick();
+        while ((uint32_t)(HAL_GetTick() - t0) < 250U) {
+            nos_pump();
+        }
+    }
+#endif
+    plc_wdt_alive(SPLC_WDT_CH_NET);   /* one full pass of the ST67 state machine */
+    splc_wifi_port_loop_tick();       /* indicator: LEDs report FAILED when this stops (SPLC_IND_NET_STALE_MS) */
+}
+
 #endif /* SPLC_HOST_WIFI_TASK */
 
-/* Last resort of the MQTT supervisor (sx_mqtt.c, D14/D16): reset the whole board. Called from the ST67
- * task only when MQTT has been down for SX_MQTT_BOARD_RESET_AFTER_MS AND the module does not answer.
+/* Last resort of the MQTT supervisor (sx_mqtt.c, D14/D16): reset the whole board. Called from the SERVICE state
+ * only when MQTT has been down for SX_MQTT_BOARD_RESET_AFTER_MS AND the module does not answer.
  * The next boot logs "reset cause ... SOFT=1" (splc_wdt_port_boot_report). Not tied to
  * SPLC_WDG_ENABLE: it is a plain system reset. */
 static void host_board_reset(const char *why)
 {
     log_error("NET_RECOVERY", "resetting the board: %s", (why != NULL) ? why : "?");
-    vTaskDelay(pdMS_TO_TICKS(200U));   /* let the log line leave over USB-CDC */
+    vTaskDelay(pdMS_TO_TICKS(200U));   /* a pumped wait: lets the log line leave over USB-CDC (tud_task) */
     NVIC_SystemReset();
 }
 
-bool splc_host_start(void)
+/* Boot-phase IWDG refresh: the CubeMX IWDG already counts when app_init() runs, and the pump (supervisor step)
+ * is not running yet during the long init calls below. */
+static void boot_kick(void)
+{
+    splc_wdt_port_boot_kick();
+}
+
+bool splc_host_init(void)
 {
     static bool started;
     if (started) {
         return false;
     }
+    started = true;
 
-    splc_wdt_port_init();   /* hooks + channel NET, before the tasks exist (no logging yet) */
+    boot_kick();
+    /* Registers the vendor steps (SPI engine, Modem_Process, log output) if the startup code did not run the
+     * constructors of port/nos/vendor_wrap. Registering twice is harmless. Without these steps xTaskCreate()
+     * of the vendor fails ("xTaskCreate failed to create"). */
+    nos_vendor_adapt_all();
+
+    splc_wdt_port_init();   /* hooks + channel NET (no logging yet) */
+    if (!splc_wdt_port_start()) {   /* the supervisor step: the only caller of the IWDG refresh from now on */
+        return false;
+    }
 
 #if SPLC_MQTT_ENABLE
     {
@@ -461,30 +342,63 @@ bool splc_host_start(void)
             .board_reset         = host_board_reset,
             .module_unresponsive = splc_wifi_port_module_unresponsive,
         };
-        sx_mqtt_set_recovery_ops(&recovery_ops);   /* before the ST67 task exists */
+        sx_mqtt_set_recovery_ops(&recovery_ops);   /* before the ST67 state machine runs */
     }
 #endif
 
-    if (xTaskCreate(splc_task, "SPLC", (configSTACK_DEPTH_TYPE)SPLC_HOST_TASK_STACK_WORDS,
-                    NULL, SPLC_HOST_TASK_PRIO, NULL) != pdPASS) {
-        return false;   /* logger is not up yet (board_hw_init runs in the task) */
-    }
+    sx_mqtt_init();      /* register the publish callback BEFORE the engine starts (plc_mqtt.h) */
+    boot_kick();
+    plc_engine_init();   /* board_hw_init() runs inside: log UART, DI/DO, RS485 link */
+    boot_kick();
+    splc_wdt_port_boot_report();   /* reset cause + IWDG settings (needs the logger) */
+#if SPLC_SYSTAG_ENABLE && (SPLC_SYSTAG_COMM_SRC != 0)
+    plc_systag_set_comm_ok_fn(systag_comm_ok);   /* before the first scan; without it SYS_COMM_OK = 1 */
+    log_info(TAG, "System Tags: SYS_COMM_OK source = %d (1 = Wi-Fi IP, 2 = MQTT connected)",
+             (int)SPLC_SYSTAG_COMM_SRC);
+#elif SPLC_SYSTAG_ENABLE
+    log_info(TAG, "System Tags: no SYS_COMM_OK source registered, SYS_COMM_OK = 1");
+#endif
+    splc_rtc_port_init();    /* external RTC (I2C1): chip init + plc_rtc hooks, before the first scan */
+    boot_kick();
+    splc_wifi_port_init();   /* register the Wi-Fi ops (0x1300 block); the ST67 state machine does the work */
+    splc_indicators_port_init();   /* 3 LEDs; the library closes its table at the first scan */
+    boot_kick();
 
-#if SPLC_HOST_WIFI_TASK
-    if (xTaskCreate(wifi_task, "ST67", (configSTACK_DEPTH_TYPE)SPLC_HOST_WIFI_STACK_WORDS,
-                    NULL, SPLC_HOST_WIFI_PRIO, NULL) != pdPASS) {
+#if SPLC_MODBUS_TCP
+    /* Modbus TCP slave: second App-link transport next to USB. Phase 2 (two tasks -> steps): not built while
+     * the CMake option SPLC_MODBUS_TCP_ENABLE is OFF (default in the non-OS build). */
+    {
+        modbus_transport_t tcp_tr;
+        if (!st67_modbus_tcp_create(&tcp_tr, splc_wifi_port_has_ip)) {
+            log_error(TAG, "Modbus TCP: create failed, TCP slave is off");
+        } else if (!plc_modbus_cfg_add_transport(&tcp_tr)) {
+            log_error(TAG, "Modbus TCP: plc_modbus_cfg_add_transport failed");
+        } else {
+            log_info(TAG, "Modbus TCP slave registered as App-link transport");
+        }
+    }
+#else
+    log_info(TAG, "Modbus TCP: not built in this firmware (SPLC_MODBUS_TCP_ENABLE OFF)");
+#endif
+
+    /* Last: the engine step, so no scan runs from a pump during the init above. */
+    if (!nos_register_step(engine_step, NULL, "splc")) {
+        log_error(TAG, "cannot register the engine step (NOS_MAX_STEPS)");
         return false;
     }
-#if SPLC_HOST_ST67_DIAG
-    (void)xTaskCreate(st67_diag_task, "ST67dbg", (configSTACK_DEPTH_TYPE)768U, NULL,
-                       SPLC_HOST_ST67_DIAG_PRIO, NULL);
-#endif
-#endif
-
-    if (!splc_wdt_port_start_task()) {   /* the supervisor: the only caller of the IWDG refresh */
-        return false;
-    }
-
-    started = true;
+    boot_kick();
     return true;
+}
+
+void splc_host_run(void)
+{
+    nos_pump();   /* every registered step: engine, IWDG supervisor, SPI engine, AT parser, log */
+#if SPLC_HOST_WIFI_TASK
+    switch (s_host_state) {
+    case HOST_PROBE:   host_probe();   break;
+    case HOST_BRINGUP: host_bringup(); break;
+    case HOST_SERVICE: host_service(); break;
+    default:           s_host_state = HOST_PROBE; break;
+    }
+#endif
 }

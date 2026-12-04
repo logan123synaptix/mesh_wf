@@ -3,10 +3,9 @@
 # Target name is meshwf_splc_port on purpose: `splc_port` is already the Layer 3.5
 # target inside libs/simple_plc.
 #
-# OBJECT library, not STATIC: it defines __wrap_MX_FREERTOS_Init(), which only the
-# linker's --wrap option references, so a static archive could drop it depending
-# on link order. app/CMakeLists.txt adds $<TARGET_OBJECTS:meshwf_splc_port> to the
-# executable and passes -Wl,--wrap=MX_FREERTOS_Init.
+# OBJECT library, not STATIC: app/CMakeLists.txt adds $<TARGET_OBJECTS:meshwf_splc_port>
+# to the executable (nos_assert_failed() overrides a weak symbol of the shim: it must not
+# be dropped from a static archive).
 #
 # This directory also holds splcopts.h (libs/CMakeLists.txt sets SPLC_OPTS_DIR here).
 add_library(meshwf_splc_port OBJECT
@@ -30,6 +29,8 @@ target_include_directories(meshwf_splc_port PRIVATE
 
 target_link_libraries(meshwf_splc_port PRIVATE
     splc
+    st67w611        # ST67_NON_OS + the non-OS shim include dir (nos_rtos.h)
+    sx_st67         # SPLC_MODBUS_TCP when the Modbus TCP option is ON
     st67w611_port
     sx_mqtt
     sx_rtc

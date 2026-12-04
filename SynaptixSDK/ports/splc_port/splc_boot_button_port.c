@@ -31,8 +31,9 @@ static uint8_t read_level(void)
 
 /* Jump to the ROM bootloader. Never returns.
  *
- * The last steps are inline assembly on purpose: this runs inside a FreeRTOS task, i.e. on PSP.
- * The bootloader expects Thread mode on MSP, so CONTROL.SPSEL must be cleared; once SP changes
+ * The last steps are inline assembly on purpose: this was written for a FreeRTOS task (PSP).
+ * Non-OS: it runs on MSP (CONTROL.SPSEL is already 0, the write below is then harmless) from the engine step, possibly
+ * deep in a pumped wait. The bootloader expects Thread mode on MSP, so CONTROL.SPSEL must be cleared; once SP changes
  * the C locals (addressed from SP) are gone, so the three values travel in registers. */
 static void __attribute__((noreturn)) enter_bootloader_mode(void)
 {

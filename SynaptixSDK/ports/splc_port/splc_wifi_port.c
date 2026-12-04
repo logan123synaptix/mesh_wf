@@ -11,6 +11,9 @@
 
 #include "FreeRTOS.h"
 #include "task.h"
+#if ST67_NON_OS
+#include "nos_rtos.h"
+#endif
 
 #include "st67w611.h"
 #include "st67w611_wifi_switch.h"
@@ -162,7 +165,9 @@ typedef struct {
 static live_t                s_live;
 static volatile uint32_t     s_cmd;
 static volatile bool         s_ready;
+#if !ST67_NON_OS
 static TaskHandle_t          s_task;
+#endif
 
 /* CONNECT request in flight. s_connecting makes status() report CONNECTING from the moment
  * the App's command is accepted until the worker has the final answer, so a GOT_IP that
@@ -225,9 +230,11 @@ static void post(uint32_t bits)
     taskENTER_CRITICAL();
     s_cmd |= bits;
     taskEXIT_CRITICAL();
+#if !ST67_NON_OS
     if (s_task != NULL) {
         xTaskNotifyGive(s_task);
     }
+#endif   /* non-OS: service() polls s_cmd, nothing to wake */
 }
 
 static uint32_t take_cmds(void)
@@ -1310,12 +1317,22 @@ static void reconnect_check(uint32_t now)
 
 void splc_wifi_port_service(uint32_t wait_ms)
 {
+#if ST67_NON_OS
+    /* No task to notify: wait for a command while running the pump (engine, IWDG hook, SPI steps). */
+    if (s_cmd == 0U) {
+        const uint32_t t0 = now_ms();
+        while (s_cmd == 0U && (uint32_t)(now_ms() - t0) < wait_ms) {
+            nos_pump();
+        }
+    }
+#else
     if (s_task == NULL) {
         s_task = xTaskGetCurrentTaskHandle();
     }
     if (s_cmd == 0U) {
         (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait_ms));
     }
+#endif
 
     const uint32_t cmds = take_cmds();
     if (!s_ready) {

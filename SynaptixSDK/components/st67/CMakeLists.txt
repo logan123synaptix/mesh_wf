@@ -9,13 +9,27 @@
 # st67_net_probe.c (TEMPORARY listener test) is no longer built: it opened port 5020 too.
 set(ST67_VENDOR_DRV "${ST67W611_VENDOR_DIR}/Middlewares/ST/ST67W6X_Network_Driver")
 
+# Modbus TCP slave (2 tasks: MBTCP_IO + MBTCP_ACC). In the non-OS build it is not yet a state machine
+# (phase 2), so it is OFF there: the file is not compiled and splc_port does not create the transport.
+# With FreeRTOS (ST67W611_NON_OS OFF) it stays ON as before. Macro SPLC_MODBUS_TCP is set PUBLIC.
+if(ST67W611_NON_OS)
+    set(_SPLC_MODBUS_TCP_DEFAULT OFF)
+else()
+    set(_SPLC_MODBUS_TCP_DEFAULT ON)
+endif()
+option(SPLC_MODBUS_TCP_ENABLE "Build the Modbus TCP slave over the ST67 sockets" ${_SPLC_MODBUS_TCP_DEFAULT})
+
 add_library(sx_st67 STATIC
     st67_mqtt.c
     st67_cert_store.c
-    st67_modbus_tcp.c
     ${ST67_VENDOR_DRV}/Core/w6x_mqtt.c
     ${ST67_VENDOR_DRV}/Driver/W61_at/w61_at_mqtt.c
 )
+
+if(SPLC_MODBUS_TCP_ENABLE)
+    target_sources(sx_st67 PRIVATE st67_modbus_tcp.c)
+    target_compile_definitions(sx_st67 PUBLIC SPLC_MODBUS_TCP=1)
+endif()
 
 target_include_directories(sx_st67 PUBLIC
     ${CMAKE_CURRENT_LIST_DIR}

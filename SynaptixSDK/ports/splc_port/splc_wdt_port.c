@@ -11,8 +11,7 @@
 #include "main.h"
 #include "iwdg.h"          /* CubeMX: extern IWDG_HandleTypeDef hiwdg; */
 
-#include "FreeRTOS.h"
-#include "task.h"
+#include "nos_rtos.h"
 
 #include "splc_log.h"
 #include "splc_port.h"      /* SPLC_HOST_WIFI_TASK */
@@ -37,13 +36,24 @@ static void wdt_fault(const char *name, uint32_t late_ms)
     s_fault_late_ms = late_ms;
 }
 
-static void wdt_task(void *arg)
+/* Pump step: plc_wdt_service() every SPLC_WDG_SERVICE_MS (HAL tick, wrap-safe). */
+static void wdt_step(void *arg)
 {
+    static uint32_t next_ms;
+    static bool     first = true;
     (void)arg;
-    for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(SPLC_WDG_SERVICE_MS));
-        plc_wdt_service();
+    const uint32_t now = HAL_GetTick();
+    if (!first && (int32_t)(now - next_ms) < 0) {
+        return;
     }
+    first   = false;
+    next_ms = now + (uint32_t)SPLC_WDG_SERVICE_MS;
+    plc_wdt_service();
+}
+
+void splc_wdt_port_boot_kick(void)
+{
+    (void)HAL_IWDG_Refresh(&hiwdg);
 }
 
 void splc_wdt_port_init(void)
@@ -54,16 +64,15 @@ void splc_wdt_port_init(void)
     plc_wdt_set_kick_fn(wdt_kick);
     plc_wdt_set_fault_fn(wdt_fault);
     /* Channel PLC is registered by plc_engine_init(). Channel NET starts here so that the ST67
-     * task, which is created right after, is covered from its first instruction. */
+     * state machine is covered from its first pass. */
 #if SPLC_HOST_WIFI_TASK
     (void)plc_wdt_register(SPLC_WDT_CH_NET, "NET", SPLC_WDG_NET_TIMEOUT_MS, SPLC_WDG_BOOT_GRACE_MS);
 #endif
 }
 
-bool splc_wdt_port_start_task(void)
+bool splc_wdt_port_start(void)
 {
-    return xTaskCreate(wdt_task, "WDT", (configSTACK_DEPTH_TYPE)SPLC_WDG_TASK_STACK_WORDS, NULL,
-                       SPLC_WDG_TASK_PRIO, NULL) == pdPASS;
+    return nos_register_step(wdt_step, NULL, "wdt");
 }
 
 void splc_wdt_port_boot_report(void)
