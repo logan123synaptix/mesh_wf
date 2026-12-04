@@ -53,7 +53,12 @@
 #define SPLC_WDG_WIFI_PROBE_GRACE_MS     15000U
 #endif
 
-/* The supervisor is a pump step (non-OS build, nos_rtos.h): it runs plc_wdt_service() every\n * SPLC_WDG_SERVICE_MS from nos_pump(), so the IWDG is also kicked while a blocking ST67 call (Wi-Fi\n * connect, AT command) waits. It does NOT run during a Flash erase or other call that cannot pump:\n * those use plc_wdt_grace(). */\n\n/* 1 = stop the IWDG counter while the debugger has the core halted (otherwise every breakpoint
+/* The supervisor is a pump step (non-OS build, nos_rtos.h): it runs plc_wdt_service() every
+ * SPLC_WDG_SERVICE_MS from nos_pump(), so the IWDG is also kicked while a blocking ST67 call (Wi-Fi
+ * connect, AT command) waits. It does NOT run during a Flash erase or other call that cannot pump:
+ * those use plc_wdt_grace(). */
+
+/* 1 = stop the IWDG counter while the debugger has the core halted (otherwise every breakpoint
  * resets the board). Has no effect without a debugger. */
 #ifndef SPLC_WDG_FREEZE_IN_DEBUG
 #define SPLC_WDG_FREEZE_IN_DEBUG         1

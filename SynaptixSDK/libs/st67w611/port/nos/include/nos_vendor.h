@@ -2,7 +2,7 @@
 #define NOS_VENDOR_H
 
 /*
- * nos_vendor.h - what the non-OS wrappers (port/nos/vendor_wrap/*.c) add around the UNMODIFIED vendor sources.
+ * nos_vendor.h - what the non-OS wrappers (the files of port/nos/vendor_wrap) add around the UNMODIFIED vendor sources.
  *
  * The vendor driver (x-cube-st67w61) is never edited. Three of its files own an RTOS task whose body is a
  * blocking loop. For those, the non-OS build compiles a wrapper instead of the vendor file: the wrapper

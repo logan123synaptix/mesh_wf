@@ -2,6 +2,7 @@
  * nos_spi_iface.c - non-OS wrapper around the UNMODIFIED vendor Driver/W61_bus/spi_iface.c.
  * Built instead of the vendor file when ST67W611_NON_OS=ON (see nos_vendor.h).
  */
+#include "stm32h5xx.h"           /* CMSIS (__get_IPSR, ...): the vendor file got it through the real FreeRTOS.h */
 #include "spi_iface.c"            /* the vendor source, found through the vendor include directories */
 
 #include "nos_rtos.h"

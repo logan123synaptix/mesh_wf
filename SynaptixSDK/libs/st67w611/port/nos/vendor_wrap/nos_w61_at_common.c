@@ -2,6 +2,7 @@
  * nos_w61_at_common.c - non-OS wrapper around the UNMODIFIED vendor Driver/W61_at/w61_at_common.c.
  * Built instead of the vendor file when ST67W611_NON_OS=ON (see nos_vendor.h).
  */
+#include "stm32h5xx.h"           /* CMSIS (__get_IPSR, ...): the vendor file got it through the real FreeRTOS.h */
 #include "w61_at_common.c"        /* the vendor source, found through the vendor include directories */
 
 #include "nos_rtos.h"
