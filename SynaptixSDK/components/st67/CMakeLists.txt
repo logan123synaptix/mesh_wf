@@ -14,7 +14,7 @@ set(ST67_VENDOR_DRV "${ST67W611_VENDOR_DIR}/Middlewares/ST/ST67W6X_Network_Drive
 # st67_modbus_tcp_service() from host_service(), one client), OFF by default: turn SPLC_MODBUS_TCP_ENABLE
 # ON to test it on the board. Macro SPLC_MODBUS_TCP is set PUBLIC.
 if(ST67W611_NON_OS)
-    set(_SPLC_MODBUS_TCP_DEFAULT OFF)
+    set(_SPLC_MODBUS_TCP_DEFAULT ON)
 else()
     set(_SPLC_MODBUS_TCP_DEFAULT ON)
 endif()
