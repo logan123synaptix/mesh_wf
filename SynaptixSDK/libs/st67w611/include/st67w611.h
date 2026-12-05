@@ -165,6 +165,16 @@ st67w611_status_t st67w611_soft_reset(void);
 typedef void (*st67w611_mqtt_event_cb_t)(uint32_t event_id, void *event_args, void *context);
 void st67w611_set_mqtt_event_cb(st67w611_mqtt_event_cb_t cb, void *context);
 
+#if ST67_NON_OS
+/* NON-OS only: hook for the vendor socket data event (W6X_NET_EVT_SOCK_DATA_ID). link_id is the module
+ * connection number (the vendor's socket_id of the event), length the bytes that just arrived. Runs in
+ * the vendor callback context: it must not block and must not call the vendor. The vendor reports
+ * nothing else about sockets (connected / disconnected stay internal). NULL removes the hook. Safe to
+ * call before st67w611_init(). The RTOS build has no such hook. */
+typedef void (*st67w611_net_data_cb_t)(uint32_t link_id, uint32_t length, void *context);
+void st67w611_set_net_data_cb(st67w611_net_data_cb_t cb, void *context);
+#endif
+
 st67w611_status_t st67w611_connect(const char *ssid, const char *password);
 st67w611_status_t st67w611_disconnect(void);
 st67w611_status_t st67w611_get_state(st67w611_state_t *state);

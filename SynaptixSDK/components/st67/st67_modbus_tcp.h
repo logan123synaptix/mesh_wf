@@ -18,6 +18,9 @@
  * library serves one request per scan and shares all state, so this is the same as the USB
  * App link: one App configures the device at a time).
  *
+ * NON-OS build (ST67_NON_OS=1): st67_modbus_tcp_nos.c replaces the two tasks by one state machine,
+ * st67_modbus_tcp_service(), called from the host's service loop (see below). One client.
+ *
  * Modbus TCP has no authentication: anyone on the LAN can write rules or reset the device.
  */
 #ifndef ST67_MODBUS_TCP_H
@@ -63,6 +66,18 @@
 #define ST67_MBTCP_ACC_STACK_WORDS   768U
 #endif
 
+/* NON-OS only. A client that sends nothing for this long is closed (0 = never). Shorter than the RTOS
+ * value because the module does not tell the host that a client went away: a client that vanished
+ * blocks the next one until this timeout (or a Recv/Send error) frees the only connection. */
+#ifndef ST67_MBTCP_NOS_IDLE_MS
+#define ST67_MBTCP_NOS_IDLE_MS       60000U
+#endif
+/* NON-OS only. Every this many ms ask the module whether the client's link still exists (one AT
+ * command; its cost is not measured yet). 0 = no polling. */
+#ifndef ST67_MBTCP_NOS_POLL_MS
+#define ST67_MBTCP_NOS_POLL_MS       0U
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -72,6 +87,14 @@ extern "C" {
  * passes to plc_modbus_cfg_add_transport(). link_up: true while Wi-Fi has an IP address
  * (splc_wifi_port_has_ip). Returns false (and logs) when a task or queue cannot be created. */
 bool st67_modbus_tcp_create(modbus_transport_t *out, bool (*link_up)(void));
+
+#if ST67_NON_OS
+/* NON-OS: one step of the Modbus TCP state machine. Call it from the host's service loop (not from a
+ * pump step: it calls the vendor ST67 driver, which a step must not do) every pass, only while the ST67
+ * is up. now_ms: a free-running millisecond tick. It never blocks for long: every vendor call it makes
+ * is guarded so that it returns at once (see st67_modbus_tcp_nos.c). */
+void st67_modbus_tcp_service(uint32_t now_ms);
+#endif
 
 #ifdef __cplusplus
 }

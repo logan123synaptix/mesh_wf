@@ -7,7 +7,7 @@
 #include "splc_wdt_port.h"           /* IWDG supervisor (SPLC_WDG_ENABLE), channel NET of the ST67 state machine */
 #include "sx_mqtt.h"
 #if SPLC_MODBUS_TCP
-#include "st67_modbus_tcp.h"   /* Modbus TCP slave over the ST67 sockets (phase 2: not built yet) */
+#include "st67_modbus_tcp.h"   /* Modbus TCP slave over the ST67 sockets (non-OS: st67_modbus_tcp_service) */
 #endif
 
 #include <stdint.h>
@@ -265,13 +265,16 @@ static void host_bringup(void)
 }
 
 /* SERVICE: one pass = the worker of the SimplePLC Wi-Fi block (connect, scan, IP polling; it waits for a
- * command at most SPLC_HOST_ST67_LOOP_MS, pumping) + the MQTT client of the module (only after a good
- * bring-up). connect / scan / MQTT calls inside block for seconds but are pumped. */
+ * command at most SPLC_HOST_ST67_LOOP_MS, pumping) + the MQTT client of the module + the Modbus TCP slave
+ * (both only after a good bring-up). connect / scan / MQTT calls inside block for seconds but are pumped. */
 static void host_service(void)
 {
     splc_wifi_port_service(SPLC_HOST_ST67_LOOP_MS);
     if (s_st67_ok) {
         sx_mqtt_service(HAL_GetTick(), splc_wifi_port_has_ip());
+#if SPLC_MODBUS_TCP
+        st67_modbus_tcp_service(HAL_GetTick());   /* Modbus TCP slave state machine (never blocks long) */
+#endif
     }
 #if !SPLC_WIFI_ENABLE
     {   /* the service call is a no-op without the Wi-Fi block */
@@ -354,8 +357,8 @@ bool splc_host_init(void)
     boot_kick();
 
 #if SPLC_MODBUS_TCP
-    /* Modbus TCP slave: second App-link transport next to USB. Phase 2 (two tasks -> steps): not built while
-     * the CMake option SPLC_MODBUS_TCP_ENABLE is OFF (default in the non-OS build). */
+    /* Modbus TCP slave: second App-link transport next to USB. Driven by st67_modbus_tcp_service() in
+     * host_service(); not built while the CMake option SPLC_MODBUS_TCP_ENABLE is OFF (default here). */
     {
         modbus_transport_t tcp_tr;
         if (!st67_modbus_tcp_create(&tcp_tr, splc_wifi_port_has_ip)) {

@@ -144,10 +144,29 @@ static void vendor_wifi_callback(W6X_event_id_t event_id, void *event_args)
  * the APP callback before initializing the module") and, on that failure path, W6X_Net_DeInit()
  * calls vSemaphoreDelete(NULL) -> configASSERT. The facade does not use vendor sockets, so
  * this hook only has to exist; socket events are ignored. */
+#if ST67_NON_OS
+static st67w611_net_data_cb_t net_data_cb;
+static void *net_data_context;
+
+void st67w611_set_net_data_cb(st67w611_net_data_cb_t cb, void *context)
+{
+    net_data_context = context;
+    net_data_cb = cb;
+}
+#endif
+
 static void vendor_net_callback(W6X_event_id_t event_id, void *event_args)
 {
+#if ST67_NON_OS
+    /* Only data events reach the application. event_args is valid during this call only. */
+    if (event_id == W6X_NET_EVT_SOCK_DATA_ID && event_args != NULL && net_data_cb != NULL) {
+        const W6X_Net_CbParamData_t *p = (const W6X_Net_CbParamData_t *)event_args;
+        net_data_cb(p->socket_id, p->available_data_length, net_data_context);
+    }
+#else
     (void)event_id;
     (void)event_args;
+#endif
 }
 
 /* The vendor calls APP_error_cb for EVERY failed AT command, with the name of the W6X_* function
