@@ -27,11 +27,9 @@
  *     runs), so the engine-side status() never calls the facade: it reads a cache that
  *     the events and the ST67 task keep up to date.
  *
- * Persistence (SPLC_HOST_WIFI_PERSIST): 0 (default) = none, the credentials are lost at
- * power-off and the library logs a warning. 1 = the product supplies the three
- * meshwf_wifi_store_*() functions below. They are called SYNCHRONOUSLY from the engine
- * task (the only task allowed to touch SimplePLC Flash), so a Flash implementation must
- * wrap its erase/program in retain_flash_op_begin()/retain_flash_op_end().
+ * Persistence: none here. The configuration is the Wi-Fi section of the library's Config record
+ * (plc_config_flash), written only when the App Deploys and restored at boot BEFORE this glue is
+ * registered; plc_wifi then connects through op_connect when Enable and Auto-reconnect are set.
  *
  * Compiles to nothing when SPLC_WIFI_ENABLE = 0.
  */
@@ -44,9 +42,6 @@
 #include "splc_opt.h"
 #include "st67w611.h"
 
-#ifndef SPLC_HOST_WIFI_PERSIST
-#define SPLC_HOST_WIFI_PERSIST        0
-#endif
 /* How long after a connect the ST67 task keeps asking the module for the IP (DHCP). */
 #ifndef SPLC_HOST_WIFI_IP_WAIT_MS
 #define SPLC_HOST_WIFI_IP_WAIT_MS     15000U
@@ -84,9 +79,11 @@ bool splc_wifi_port_has_ip(void);
  * indicator, as an SPLC_LINK_STATE value (plc_indicator_err_define.h):
  *   2 CONNECTED   IP address obtained
  *   1 CONNECTING  module starting, joining, associated without IP, or no error and not yet joined
- *   3 FAILED      a driver / join error is latched, or the App / Flash configured a network and
- *                 the link is down with no connect running (link lost, or Wi-Fi switched off by
- *                 the App: the two cannot be told apart here)
+ *   3 FAILED      a driver / join error is latched, or a connect / disconnect request was made
+ *                 (the App's, or the boot auto-connect) and the link is down with no connect
+ *                 running (link lost, or Wi-Fi switched off by the App: the two cannot be told
+ *                 apart here). A boot whose Config has Enable = 0, or no Auto-reconnect, makes
+ *                 no request: it reports 1 until the App sends CONNECT.
  *   0 DISABLED    only without SPLC_WIFI_ENABLE */
 int splc_wifi_port_link_state(void);
 
@@ -111,13 +108,6 @@ bool splc_wifi_port_module_unresponsive(void);
 /* Facade event hook (st67w611_config_t.event_cb). Vendor callback context: it only copies
  * a few values and wakes the ST67 task. Safe to call before splc_wifi_port_init(). */
 void splc_wifi_port_on_event(st67w611_event_t event, void *event_data);
-
-#if SPLC_HOST_WIFI_PERSIST
-/* Product-supplied storage. Engine task, synchronous. */
-bool meshwf_wifi_store_load(splc_wifi_config_t *out);        /* false = nothing stored */
-bool meshwf_wifi_store_save(const splc_wifi_config_t *cfg);  /* false = not stored */
-void meshwf_wifi_store_erase(void);
-#endif
 
 #ifdef __cplusplus
 }

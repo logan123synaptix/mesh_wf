@@ -28,7 +28,7 @@ static const char *TAG = "SPLC_WIFI";
 #define SPLC_HOST_WIFI_LINK_CHECK_MS    10000U
 #endif
 
-/* Automatic reconnect of the network the App configured or the Flash restored (the default
+/* Automatic reconnect of the network the App configured or the Config record restored (the default
  * network above has its own retry). 1 = on, 0 = off (the old behaviour: no retry).
  *
  * Every SPLC_HOST_WIFI_LINK_CHECK_MS the idle worker checks the link. When there is no IP, the
@@ -166,9 +166,8 @@ static TaskHandle_t          s_task;
 
 /* CONNECT request in flight. s_connecting makes status() report CONNECTING from the moment
  * the App's command is accepted until the worker has the final answer, so a GOT_IP that
- * belongs to the OLD link can never be taken for the success of the NEW one (the library
- * saves the credentials on the first GOT_IP it sees). s_gen tells the worker whether a
- * newer CONNECT / DISCONNECT arrived while it was busy. */
+ * belongs to the OLD link can never be taken for the success of the NEW one. s_gen tells
+ * the worker whether a newer CONNECT / DISCONNECT arrived while it was busy. */
 static splc_wifi_config_t    s_cfg;
 static volatile bool         s_connecting;
 static volatile uint32_t     s_gen;
@@ -180,15 +179,13 @@ static uint16_t              s_scan_state = PLC_WIFI_SCAN_IDLE;
 static uint32_t              s_scan_deadline_ms;
 
 /* There is NO compiled-in network (decision D1, docs/SPLC_Net_Recovery_Design.md): the board joins
- * only what the App configured (stored in Flash and restored at boot). s_load_done / s_stored come
- * from the Flash load (engine task, once at boot); s_user_touched is set by ANY connect /
- * disconnect / erase request from the App or the library. Plain flags written by the engine task,
- * read by the worker. */
-static volatile bool         s_load_done;
-static volatile bool         s_stored;
+ * only what the App configured (saved in the Config record at Deploy, restored at boot by the
+ * library, which then connects through op_connect). s_user_touched is set by ANY connect /
+ * disconnect request from the App or the library, so a boot with Enable = 0 (or without
+ * Auto-reconnect) leaves it clear. Plain flag written by the engine task, read by the worker. */
 static volatile bool         s_user_touched;
 static volatile bool         s_rejoin_pending;    /* the module restarted: rejoin the App's network */
-/* The App (or the Flash restore) wants the link UP: set by an accepted CONNECT, cleared by
+/* The App (or the boot auto-connect of the library) wants the link UP: set by an accepted CONNECT, cleared by
  * DISCONNECT, FORGET / FACTORY_RESET and Enable = 0. Only then does the reconnect service run.
  * s_recon_rearm: a new CONNECT was accepted, the worker restarts its pause / counters. */
 static volatile bool         s_want_link;
@@ -281,7 +278,7 @@ int splc_wifi_port_link_state(void)
     const uint16_t err  = s_live.err;
     const bool connecting = s_connecting;
     const bool ready      = s_ready;
-    const bool touched    = s_user_touched || s_stored;
+    const bool touched    = s_user_touched;
     taskEXIT_CRITICAL();
 
     switch (conn) {
@@ -331,7 +328,7 @@ void splc_wifi_port_on_event(st67w611_event_t event, void *event_data)
         break;
     case ST67W611_EVENT_READY:
         /* After the bring-up, READY means the module restarted (soft reset): the AP link is gone.
-         * A network from the App or the Flash is rejoined by the worker (join_configured). Flag only. */
+         * A network from the App (or the boot auto-connect) is rejoined by the worker (join_configured). Flag only. */
         if (s_ready) {
             s_rejoin_pending = true;
             post(CMD_REFRESH);
@@ -939,31 +936,6 @@ static bool op_scan_ap(void *ctx, uint8_t index, splc_wifi_ap_t *out)
     return ok;
 }
 
-#if SPLC_HOST_WIFI_PERSIST
-static bool op_load(void *ctx, splc_wifi_config_t *out)
-{
-    (void)ctx;
-    const bool found = meshwf_wifi_store_load(out);
-    s_stored = found;
-    s_load_done = true;
-    return found;
-}
-
-static bool op_save(void *ctx, const splc_wifi_config_t *cfg)
-{
-    (void)ctx;
-    return meshwf_wifi_store_save(cfg);
-}
-
-static void op_erase(void *ctx)
-{
-    (void)ctx;
-    s_user_touched = true;                     /* FORGET / FACTORY_RESET: no default either */
-    s_want_link = false;                       /* ... and no automatic reconnect */
-    meshwf_wifi_store_erase();
-}
-#endif
-
 void splc_wifi_port_init(void)
 {
     static const splc_wifi_ops_t ops = {
@@ -973,27 +945,12 @@ void splc_wifi_port_init(void)
         .status     = op_status,
         .scan_start = op_scan_start,
         .scan_ap    = op_scan_ap,
-#if SPLC_HOST_WIFI_PERSIST
-        .load       = op_load,
-        .save       = op_save,
-        .erase      = op_erase,
-#else
-        .load       = NULL,
-        .save       = NULL,
-        .erase      = NULL,
-#endif
     };
 
     if (!splc_wifi_register(&ops)) {
         log_error(TAG, "plc_wifi registration failed");
         return;
     }
-#if !SPLC_HOST_WIFI_PERSIST
-    s_load_done = true;                        /* nothing to load */
-#endif
-#if !SPLC_HOST_WIFI_PERSIST
-    log_warn(TAG, "no Wi-Fi persistence: credentials are lost at power-off");
-#endif
 }
 
 /* ---- ST67 task ---------------------------------------------------------------------- */
@@ -1066,7 +1023,7 @@ static void link_log(void)
 
 /* ---- rejoin the configured network --------------------------------------------------- */
 
-/* Worker only. Joins the network held in s_cfg (the App's, or the one restored from the Flash; the
+/* Worker only. Joins the network held in s_cfg (the one of the last accepted op_connect; the
  * password stays there after op_connect). Used after a module restart and after a relink. Nothing
  * to do when the link is up or joining, a connect is already running, Wi-Fi is disabled or no SSID
  * is known. `msg` goes to the log. */
