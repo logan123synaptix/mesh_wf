@@ -44,6 +44,34 @@
 
 static const char *TAG = "MBTCP";
 
+/* Millisecond tick used to time the vendor calls (the host test defines its own). */
+#ifndef ST67_MBTCP_TICK
+extern uint32_t HAL_GetTick(void);
+#define ST67_MBTCP_TICK()  HAL_GetTick()
+#endif
+
+static uint32_t s_max_call_ms;                         /* slowest vendor call seen */
+
+/* Bookkeeping of one timed vendor call. One shared function (not expanded at every call site: the 17 call
+ * sites would cost about 1.3 KB of flash). A call slower than ST67_MBTCP_NOS_SLOW_MS is logged with its result
+ * (a call that never returns cannot log: see the "calling accept" line before W6X_Net_Accept). */
+static void __attribute__((noinline)) vcall_note(const char *name, uint32_t dt, int32_t r)
+{
+    if (dt > s_max_call_ms) {
+        s_max_call_ms = dt;
+    }
+    if (dt >= ST67_MBTCP_NOS_SLOW_MS) {
+        log_warn(TAG, "vendor call %s took %u ms -> %d", name, (unsigned)dt, (int)r);
+    }
+}
+#define VCALL(NAME, EXPR)                                                                         \
+    ({                                                                                            \
+        const uint32_t t0_ = ST67_MBTCP_TICK();                                                   \
+        __typeof__(EXPR) r_ = (EXPR);                                                             \
+        vcall_note((NAME), (uint32_t)(ST67_MBTCP_TICK() - t0_), (int32_t)r_);                     \
+        r_;                                                                                       \
+    })
+
 /* MBAP header: transaction(2) protocol(2) length(2), then `length` bytes (unit id + PDU). */
 #define MBAP_HDR        6U
 #define MBAP_MIN_LEN    2U
@@ -55,6 +83,7 @@ static const char *TAG = "MBTCP";
 #define ACCEPT_RETRY_MS 500U
 #define STALE_RETRY_MS  5000U
 #define STAT_PERIOD_MS  10000U
+#define ACCEPT_GIVEUP   6U                             /* failed Accepts before the data bit is dropped */
 
 typedef enum { PH_LINK_DOWN = 0, PH_RELEASE_STALE, PH_OPEN, PH_LISTEN, PH_SERVE } phase_t;
 
@@ -88,6 +117,9 @@ static volatile uint16_t     s_req_pos;
 static uint8_t               s_rsp[MBAP_MAX_ADU];
 static volatile uint16_t     s_rsp_len;
 static uint32_t              s_req_t0_ms;
+static uint32_t              s_taken_ms;               /* engine read the whole request */
+static uint32_t              s_rsp_at_ms;              /* engine wrote the answer */
+static uint8_t               s_acc_fail;               /* consecutive failed Accepts */
 
 static uint32_t              s_next_try_ms;            /* release / open / accept retry time */
 static uint8_t               s_fail_streak;
@@ -153,6 +185,7 @@ static int32_t tr_read(uint8_t *buf, uint16_t count, int32_t timeout_ms, void *c
     memcpy(buf, &s_req[s_req_pos], n);
     s_req_pos = (uint16_t)(s_req_pos + n);
     if (s_req_pos >= s_req_len) {
+        s_taken_ms = ST67_MBTCP_TICK();
         x_set(X_REQ_TAKEN);                    /* the whole frame is with the library now */
     }
     return (int32_t)n;
@@ -167,6 +200,7 @@ static int32_t tr_write(const uint8_t *buf, uint16_t count, int32_t timeout_ms, 
     }
     memcpy(s_rsp, buf, count);
     s_rsp_len = count;
+    s_rsp_at_ms = ST67_MBTCP_TICK();
     x_set(X_RSP_READY);
     return (int32_t)count;
 }
@@ -198,10 +232,11 @@ static int frame_check(const uint8_t *b, uint16_t len, uint16_t *adu)
 static void client_drop(const char *why)
 {
     log_info(TAG, "client socket %d closed: %s", (int)s_client, why);
-    (void)W6X_Net_Close(s_client);
+    (void)VCALL("close", W6X_Net_Close(s_client));
     s_client = -1;
     s_len = 0U;
-    (void)mask_take_all();
+    /* Only this client's link: data of a NEW connection on another link must still wake the Accept. */
+    (void)__atomic_fetch_and(&s_data_mask, ~(1UL << s_link_id), __ATOMIC_SEQ_CST);
     x_set(X_IDLE);
     s_stat.dropped++;
     s_phase = PH_LISTEN;
@@ -214,7 +249,7 @@ static void client_drop(const char *why)
 /* Stops the server and frees the driver socket. true = released. A failed release is kept in s_stale_ls. */
 static bool release_listener(int32_t ls)
 {
-    const int32_t r = W6X_Net_Shutdown(ls, 1);
+    const int32_t r = VCALL("shutdown", W6X_Net_Shutdown(ls, 1));
     if (r == 0) {
         return true;
     }
@@ -229,7 +264,7 @@ static bool release_stale_listener(void)
     if (ls < 0) {
         return true;
     }
-    if (W6X_Net_Shutdown(ls, 1) != 0) {
+    if (VCALL("shutdown(stale)", W6X_Net_Shutdown(ls, 1)) != 0) {
         return false;
     }
     s_stale_ls = -1;
@@ -248,7 +283,7 @@ static int32_t open_listener(void)
     /* Accepted sockets inherit this. 0 = one ~100 ms wait per W6X_Net_Recv; the vendor default (10 s) would
      * stall host_service() for seconds, so a failure here is a failure to open. */
     const int32_t zero = 0;
-    if (W6X_Net_Setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &zero, (socklen_t)sizeof(zero)) != 0) {
+    if (VCALL("setsockopt", W6X_Net_Setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &zero, (socklen_t)sizeof(zero))) != 0) {
         log_warn(TAG, "W6X_Net_Setsockopt(SO_RCVTIMEO) failed");
         (void)release_listener(s);
         return -1;
@@ -261,13 +296,13 @@ static int32_t open_listener(void)
     addr.sin_port        = PP_HTONS(ST67_MBTCP_PORT);
     addr.sin_addr.s_addr = 0U;
 
-    if (W6X_Net_Bind(s, (const struct sockaddr *)&addr, (socklen_t)sizeof(addr)) != 0) {
+    if (VCALL("bind", W6X_Net_Bind(s, (const struct sockaddr *)&addr, (socklen_t)sizeof(addr))) != 0) {
         log_warn(TAG, "W6X_Net_Bind failed");
         (void)release_listener(s);
         return -1;
     }
     /* sends AT+CIPSERVERMAXCONN=<n> and AT+CIPSERVER=1,<port>,"TCP" */
-    if (W6X_Net_Listen(s, NOS_BACKLOG) != 0) {
+    if (VCALL("listen", W6X_Net_Listen(s, NOS_BACKLOG)) != 0) {
         log_warn(TAG, "W6X_Net_Listen failed (firmware or no free connection)");
         (void)release_listener(s);
         return -1;
@@ -280,7 +315,7 @@ static int32_t open_listener(void)
 static void teardown(void)
 {
     if (s_client >= 0) {
-        (void)W6X_Net_Close(s_client);
+        (void)VCALL("close", W6X_Net_Close(s_client));
         s_client = -1;
     }
     s_len = 0U;
@@ -289,7 +324,7 @@ static void teardown(void)
 
     const int32_t ls = s_listener;
     if (ls >= 0) {
-        const int32_t r = W6X_Net_Shutdown(ls, 1);
+        const int32_t r = VCALL("shutdown", W6X_Net_Shutdown(ls, 1));
         log_info(TAG, "listener %d shutdown -> %d", (int)ls, (int)r);
         s_listener = -1;
         if (r != 0) {
@@ -369,7 +404,7 @@ static void phase_listen(uint32_t now)
 
     uint8_t  proto = 0U, type = 0U;
     uint32_t rip = 0U, rport = 0U, lport = 0U;
-    const W6X_Status_t gs = W6X_Net_GetConnectionStatus(link, &proto, &rip, &rport, &lport, &type);
+    const W6X_Status_t gs = VCALL("connstatus", W6X_Net_GetConnectionStatus(link, &proto, &rip, &rport, &lport, &type));
     if (gs != W6X_STATUS_OK || rport == 0U) {
         /* gone (or the query failed): forget that data, never call Accept for it */
         (void)__atomic_fetch_and(&s_data_mask, ~(1UL << link), __ATOMIC_SEQ_CST);
@@ -382,12 +417,30 @@ static void phase_listen(uint32_t now)
     struct sockaddr_in peer;
     memset(&peer, 0, sizeof(peer));
     socklen_t plen = (socklen_t)sizeof(peer);
-    const int32_t c = W6X_Net_Accept(s_listener, (struct sockaddr *)&peer, &plen);
+    /* The only call that can wait for ever: this line is the last one in the log if it does. */
+    log_info(TAG, "calling accept: data on link %u, listener %d", (unsigned)link, (int)s_listener);
+    const int32_t c = VCALL("accept", W6X_Net_Accept(s_listener, (struct sockaddr *)&peer, &plen));
     if (c < 0) {
-        log_warn(TAG, "accept failed (%d): retry in %u ms", (int)c, (unsigned)ACCEPT_RETRY_MS);
-        s_next_try_ms = now + ACCEPT_RETRY_MS;
+        if (s_acc_fail < 0xFFU) {
+            s_acc_fail++;
+        }
+        if (s_acc_fail >= ACCEPT_GIVEUP) {
+            /* Not looping for ever on a connection the vendor does not hand out. */
+            (void)__atomic_fetch_and(&s_data_mask, ~(1UL << link), __ATOMIC_SEQ_CST);
+            s_stat.stale_data++;
+            log_warn(TAG, "accept failed %u times (%d): data on link %u dropped", (unsigned)s_acc_fail,
+                     (int)c, (unsigned)link);
+            s_acc_fail = 0U;
+            s_next_try_ms = now + ACCEPT_RETRY_MS;
+            return;
+        }
+        if (s_acc_fail == 1U) {
+            log_warn(TAG, "accept failed (%d): retrying with a growing delay", (int)c);
+        }
+        s_next_try_ms = now + (ACCEPT_RETRY_MS << ((s_acc_fail > 4U) ? 3U : (s_acc_fail - 1U)));
         return;
     }
+    s_acc_fail = 0U;
 
     const uint8_t *ip = (const uint8_t *)&peer.sin_addr.s_addr;
     s_stat.accepted++;
@@ -412,11 +465,13 @@ static bool recv_step(uint32_t now)
         client_drop("receive buffer full");
         return false;
     }
-    const uint32_t bits = mask_take_all();
+    /* Take only this client's bit: the bit of another link belongs to a new connection. */
+    const uint32_t bits = __atomic_fetch_and(&s_data_mask, ~(1UL << s_link_id), __ATOMIC_SEQ_CST) &
+                          (1UL << s_link_id);
     if (bits == 0U) {
         return true;
     }
-    const ssize_t n = W6X_Net_Recv(s_client, &s_buf[s_len], space, 0);
+    const ssize_t n = VCALL("recv", W6X_Net_Recv(s_client, &s_buf[s_len], space, 0));
     if (n > 0) {
         if (s_len == 0U) {
             s_partial_since_ms = now;
@@ -457,12 +512,22 @@ static void dispatch_frame(uint32_t now)
     x_set(X_REQ_READY);
 }
 
-static void request_gave_up(const char *what)
+static void request_gave_up(const char *what, uint32_t now)
 {
+    const uint8_t xs = x_get();
+    const uint8_t fc = (s_req_len > 7U) ? s_req[7] : 0U;
+    /* Where the time went: waiting for the engine to read it, the engine itself, or waiting for service(). */
+    if (xs == X_RSP_READY) {
+        log_warn(TAG, "%s in %u ms (fc=0x%02X): engine read it after %u ms, answered %u ms later, "
+                      "service() got to it at %u ms: request dropped",
+                 what, (unsigned)ST67_MBTCP_RESP_MS, (unsigned)fc, (unsigned)(s_taken_ms - s_req_t0_ms),
+                 (unsigned)(s_rsp_at_ms - s_taken_ms), (unsigned)(now - s_req_t0_ms));
+    } else {
+        log_warn(TAG, "%s in %u ms (fc=0x%02X, state %u): request dropped", what,
+                 (unsigned)ST67_MBTCP_RESP_MS, (unsigned)fc, (unsigned)xs);
+    }
     x_set(X_IDLE);
     s_stat.no_rsp++;
-    log_warn(TAG, "%s in %u ms (fc=0x%02X): request dropped", what, (unsigned)ST67_MBTCP_RESP_MS,
-             (unsigned)((s_req_len > 7U) ? s_req[7] : 0U));
 }
 
 static void phase_serve(uint32_t now)
@@ -472,17 +537,17 @@ static void phase_serve(uint32_t now)
 
     if (xs == X_REQ_READY || xs == X_REQ_TAKEN) {
         if (late) {
-            request_gave_up("no answer from the engine");   /* the master times out; keep the client */
+            request_gave_up("no answer from the engine", now);   /* the master times out; keep the client */
         }
         return;                                /* the engine step works on it */
     }
     if (xs == X_RSP_READY) {
         if (late) {
-            request_gave_up("answer too late");
+            request_gave_up("answer too late", now);
             return;
         }
         const uint16_t rlen = s_rsp_len;
-        const ssize_t sent = W6X_Net_Send(s_client, s_rsp, rlen, 0);
+        const ssize_t sent = VCALL("send", W6X_Net_Send(s_client, s_rsp, rlen, 0));
         x_set(X_IDLE);
         if (sent != (ssize_t)rlen) {
             log_warn(TAG, "send failed (%d of %u bytes)", (int)sent, (unsigned)rlen);
@@ -521,7 +586,8 @@ static void phase_serve(uint32_t now)
         uint8_t  proto = 0U, type = 0U;
         uint32_t rip = 0U, rport = 0U, lport = 0U;
         s_next_poll_ms = now + ST67_MBTCP_NOS_POLL_MS;
-        if (W6X_Net_GetConnectionStatus(s_link_id, &proto, &rip, &rport, &lport, &type) == W6X_STATUS_OK &&
+        if (VCALL("connstatus", W6X_Net_GetConnectionStatus(s_link_id, &proto, &rip, &rport, &lport, &type)) ==
+            W6X_STATUS_OK &&
             rport == 0U) {
             client_drop("link closed (status poll)");
         }
@@ -563,10 +629,10 @@ void st67_modbus_tcp_service(uint32_t now_ms)
     if (due(now_ms, s_next_stat_ms)) {
         s_next_stat_ms = now_ms + STAT_PERIOD_MS;
         log_debug(TAG, "stats client=%d accepted=%u rejected=%u dropped=%u req=%u rsp=%u no_rsp=%u "
-                       "stale_data=%u",
+                       "stale_data=%u max_call=%ums",
                   (int)(s_client >= 0), (unsigned)s_stat.accepted, (unsigned)s_stat.rejected,
                   (unsigned)s_stat.dropped, (unsigned)s_stat.req, (unsigned)s_stat.rsp,
-                  (unsigned)s_stat.no_rsp, (unsigned)s_stat.stale_data);
+                  (unsigned)s_stat.no_rsp, (unsigned)s_stat.stale_data, (unsigned)s_max_call_ms);
     }
 }
 

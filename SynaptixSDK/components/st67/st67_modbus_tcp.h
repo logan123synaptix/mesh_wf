@@ -74,6 +74,10 @@
 #endif
 /* NON-OS only. Every this many ms ask the module whether the client's link still exists (one AT
  * command; its cost is not measured yet). 0 = no polling. */
+/* NON-OS only. A vendor call that takes at least this long is logged (diagnostics). */
+#ifndef ST67_MBTCP_NOS_SLOW_MS
+#define ST67_MBTCP_NOS_SLOW_MS       50U
+#endif
 #ifndef ST67_MBTCP_NOS_POLL_MS
 #define ST67_MBTCP_NOS_POLL_MS       0U
 #endif
