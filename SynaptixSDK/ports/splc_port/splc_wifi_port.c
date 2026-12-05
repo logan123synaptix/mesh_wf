@@ -424,7 +424,7 @@ static void refresh_link(void)
             s_ip_poll_until_ms = 0U;
             if (v != s_logged_ip) {            /* print once per new address */
                 s_logged_ip = v;
-                log_info(TAG, "Wi-Fi connected, IP %u.%u.%u.%u  gateway %u.%u.%u.%u  netmask %u.%u.%u.%u",
+                log_debug(TAG, "Wi-Fi connected, IP %u.%u.%u.%u  gateway %u.%u.%u.%u  netmask %u.%u.%u.%u",
                          (unsigned)ip[0], (unsigned)ip[1], (unsigned)ip[2], (unsigned)ip[3],
                          (unsigned)gw[0], (unsigned)gw[1], (unsigned)gw[2], (unsigned)gw[3],
                          (unsigned)nm[0], (unsigned)nm[1], (unsigned)nm[2], (unsigned)nm[3]);
@@ -535,7 +535,7 @@ static void reason_log(void)
     const uint32_t seq = st67w611_wifi_reason_get(&code);
     if (seq != s_logged_reason_seq) {
         s_logged_reason_seq = seq;
-        log_info(TAG, "module reason: %s (%u)", st67w611_wifi_reason_string(code), (unsigned)code);
+        log_debug(TAG, "module reason: %s (%u)", st67w611_wifi_reason_string(code), (unsigned)code);
     }
 }
 
@@ -586,7 +586,7 @@ static bool module_reset_now(const char *why)
         if (s_module_resets < 0xFFFFU) { s_module_resets++; }
         s_diag_module_streak = 0U;             /* judge the module again from scratch */
         s_module_silent = false;
-        log_info(TAG, "ST67 %s OK: the network is rejoined after READY", ST67_RESET_NAME);
+        log_debug(TAG, "ST67 %s OK: the network is rejoined after READY", ST67_RESET_NAME);
         return true;
     }
     s_module_silent = true;
@@ -670,7 +670,7 @@ static bool fast_module_check(void)
     if (answered) {
         if (!s_fast_logged) {
             s_fast_logged = true;
-            log_info(TAG, "fast check: module answers AT, last reason=%s(%u) class=%s: not a module hang",
+            log_debug(TAG, "fast check: module answers AT, last reason=%s(%u) class=%s: not a module hang",
                      got_reason ? st67w611_wifi_reason_string(code) : "none",
                      got_reason ? (unsigned)code : 0U,
                      got_reason ? class_name(classify_reason(code)) : "-");
@@ -1020,9 +1020,9 @@ static void link_log(void)
         s_logged_ip = 0U;                      /* the next IP is printed again */
     }
     if (err != 0U) {
-        log_info(TAG, "Wi-Fi link: %s (error %u)", conn_name(conn), (unsigned)err);
+        log_debug(TAG, "Wi-Fi link: %s (error %u)", conn_name(conn), (unsigned)err);
     } else {
-        log_info(TAG, "Wi-Fi link: %s", conn_name(conn));
+        log_debug(TAG, "Wi-Fi link: %s", conn_name(conn));
     }
     s_logged_conn = conn;
     s_logged_err = err;
@@ -1050,7 +1050,7 @@ static void join_configured(const char *msg)
     if (!go) {
         return;
     }
-    log_info(TAG, "%s", msg);
+    log_debug(TAG, "%s", msg);
     do_connect();                              /* clears s_connecting when it finishes */
 }
 
@@ -1083,7 +1083,7 @@ static void smart_note_failure(void)
         s_smart_fails = 0U;                    /* the user must fix it: no reset, keep retrying */
         if (!s_smart_cfg_logged) {
             s_smart_cfg_logged = true;
-            log_info(TAG, "reason %s(%u) points to the SSID / password: no ST67 reset, retrying every %lu s",
+            log_debug(TAG, "reason %s(%u) points to the SSID / password: no ST67 reset, retrying every %lu s",
                      st67w611_wifi_reason_string(s_smart_code), (unsigned)s_smart_code,
                      (unsigned long)(SPLC_HOST_WIFI_SMART_PERIOD_MS / 1000U));
         }
@@ -1120,7 +1120,7 @@ static void smart_note_failure(void)
     const uint32_t this_gap = s_smart_gap_ms;
     s_smart_gap_ms = (this_gap > (SPLC_HOST_WIFI_SMART_GAP_MAX_MS / 2U)) ? SPLC_HOST_WIFI_SMART_GAP_MAX_MS
                                                                           : (this_gap * 2U);
-    log_info(TAG, "smart reset #%u done: the next one needs %u more failed connects and %lu s",
+    log_debug(TAG, "smart reset #%u done: the next one needs %u more failed connects and %lu s",
              (unsigned)s_smart_resets, (unsigned)SPLC_HOST_WIFI_SMART_RETRIES,
              (unsigned long)(s_smart_gap_ms / 1000U));
 }
@@ -1161,7 +1161,7 @@ static void reconnect_check(uint32_t now)
     if (conn == PLC_WIFI_CONN_GOT_IP) {
         if (s_down_since_ms != 0U || s_fail_streak != 0U) {
             const uint32_t down_s = (s_down_since_ms != 0U) ? ((now - s_down_since_ms) / 1000U) : 0U;
-            log_info(TAG, "Wi-Fi back after %lu s down, %u failed reconnect(s)",
+            log_debug(TAG, "Wi-Fi back after %lu s down, %u failed reconnect(s)",
                      (unsigned long)down_s, (unsigned)s_fail_streak);
         }
         s_down_since_ms  = 0U;
@@ -1236,7 +1236,7 @@ static void reconnect_check(uint32_t now)
         return;       /* no SSID known, Wi-Fi disabled, or the App cleared the Auto-Reconnect bit */
     }
 
-    log_info(TAG, "Wi-Fi down for %lu s (%u failed reconnect(s)): reconnecting to \"%s\"",
+    log_debug(TAG, "Wi-Fi down for %lu s (%u failed reconnect(s)): reconnecting to \"%s\"",
              (unsigned long)((now - s_down_since_ms) / 1000U), (unsigned)s_fail_streak, ssid);
 #if SPLC_HOST_WIFI_SMART_RESET
     s_smart_valid = false;                     /* set again by diag_connect_failed if this one fails */

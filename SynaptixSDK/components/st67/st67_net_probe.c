@@ -25,11 +25,11 @@ static uint8_t       s_tries;
 static void try_listen(void)
 {
     s_tries++;
-    log_info(TAG, "try %u/%u: TCP listener on port %u", (unsigned)s_tries,
+    log_debug(TAG, "try %u/%u: TCP listener on port %u", (unsigned)s_tries,
              (unsigned)PROBE_MAX_TRIES, (unsigned)ST67_NET_PROBE_PORT);
 
     const int32_t sock = W6X_Net_Socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    log_info(TAG, "W6X_Net_Socket -> %d", (int)sock);
+    log_debug(TAG, "W6X_Net_Socket -> %d", (int)sock);
     if (sock < 0) {
         return;
     }
@@ -42,7 +42,7 @@ static void try_listen(void)
     addr.sin_addr.s_addr = 0U;
 
     const int32_t b = W6X_Net_Bind(sock, (const struct sockaddr *)&addr, (socklen_t)sizeof(addr));
-    log_info(TAG, "W6X_Net_Bind -> %d", (int)b);
+    log_debug(TAG, "W6X_Net_Bind -> %d", (int)b);
     if (b != 0) {
         (void)W6X_Net_Close(sock);
         return;
@@ -50,14 +50,14 @@ static void try_listen(void)
 
     /* backlog 2: W6X_Net_Listen sends AT+CIPSERVERMAXCONN=2 then AT+CIPSERVER=1,<port>,"TCP" */
     const int32_t l = W6X_Net_Listen(sock, 2);
-    log_info(TAG, "W6X_Net_Listen -> %d", (int)l);
+    log_debug(TAG, "W6X_Net_Listen -> %d", (int)l);
     if (l != 0) {
         (void)W6X_Net_Close(sock);
         return;
     }
 
     s_state = PROBE_LISTENING;
-    log_info(TAG, "LISTENING on port %u: test from the PC with Test-NetConnection <ip> -Port %u",
+    log_debug(TAG, "LISTENING on port %u: test from the PC with Test-NetConnection <ip> -Port %u",
              (unsigned)ST67_NET_PROBE_PORT, (unsigned)ST67_NET_PROBE_PORT);
 }
 

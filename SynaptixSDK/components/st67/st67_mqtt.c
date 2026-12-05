@@ -277,14 +277,14 @@ static void drop_stale_session(void)
         log_debug(TAG, "module MQTT state %u (no session, nothing to clean)", (unsigned)state);
         return;
     }
-    log_info(TAG, "module MQTT state before connect: %u, host \"%s\" port %u",
+    log_debug(TAG, "module MQTT state before connect: %u, host \"%s\" port %u",
              (unsigned)state, (const char *)s_vendor_cfg.HostName, (unsigned)s_vendor_cfg.HostPort);
     if (state == (uint32_t)W6X_MQTT_STATE_CONNECTED ||
         state == (uint32_t)W6X_MQTT_STATE_CONNECTED_NO_SUB ||
         state == (uint32_t)W6X_MQTT_STATE_CONNECTED_SUBSCRIBED) {
         const W6X_Status_t d = W6X_MQTT_Disconnect();
         s_connected = false;
-        log_info(TAG, "stale MQTT session found in the module and dropped (vendor status %d)", (int)d);
+        log_debug(TAG, "stale MQTT session found in the module and dropped (vendor status %d)", (int)d);
     } else {
         log_warn(TAG, "module MQTT state %u is not one the vendor can clean: connecting anyway",
                  (unsigned)state);
@@ -346,7 +346,7 @@ st67_mqtt_status_t st67_mqtt_connect(const st67_mqtt_config_t *cfg, uint32_t tim
         }
         s_vendor_cfg.WillQos    = cfg->will_qos;
         s_vendor_cfg.WillRetain = cfg->will_retain ? 1U : 0U;
-        log_info(TAG, "Last Will set: qos=%u retain=%d", (unsigned)cfg->will_qos, (int)cfg->will_retain);
+        log_debug(TAG, "Last Will set: qos=%u retain=%d", (unsigned)cfg->will_qos, (int)cfg->will_retain);
         log_debug(TAG, "Last Will topic=%s", cfg->will_topic);
     }
 
@@ -365,7 +365,7 @@ st67_mqtt_status_t st67_mqtt_connect(const st67_mqtt_config_t *cfg, uint32_t tim
     }
 #endif
     /* One line per attempt: what is about to be sent (never the password itself). */
-    log_info(TAG, "connect: scheme=%u keepalive=%u clean=%d client_id=\"%s\" user_len=%u pass_len=%u",
+    log_debug(TAG, "connect: scheme=%u keepalive=%u clean=%d client_id=\"%s\" user_len=%u pass_len=%u",
              (unsigned)s_vendor_cfg.Scheme, (unsigned)cfg->keepalive_sec, (int)cfg->clean_session,
              cfg->client_id, (unsigned)strlen(cfg->username), (unsigned)strlen(cfg->password));
     if (text_has_at_hazard(cfg->client_id) || text_has_at_hazard(cfg->username) ||
@@ -587,7 +587,7 @@ st67_mqtt_status_t st67_mqtt_recover_module(void)
         log_warn(TAG, "module restart failed: %s", st67w611_status_string(r));
         return ST67_MQTT_ERR_VENDOR;
     }
-    log_info(TAG, "module restarted (soft reset): the Wi-Fi link has to come back");
+    log_debug(TAG, "module restarted (soft reset): the Wi-Fi link has to come back");
     return ST67_MQTT_OK;
 }
 

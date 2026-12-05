@@ -132,7 +132,7 @@ static bool try_init(void)
 
     const int rc = rx8130ce_init(&s_rtc, &s_i2c);
     if (rc == RX8130CE_OK) {
-        log_info(TAG, "RX8130CE ready");
+        log_debug(TAG, "RX8130CE ready");
         return true;
     }
     log_warn(TAG, "RX8130CE init failed (%d, i2c %d), retry in %u s", rc, s_rtc.last_i2c_err,
@@ -171,7 +171,7 @@ static bool hook_get_epoch(void *ctx, uint32_t *epoch_utc_s)
     if (ok != s_read_ok) {               /* log the change, not every second */
         s_read_ok = ok;
         if (ok) {
-            log_info(TAG, "clock readable again");
+            log_debug(TAG, "clock readable again");
         } else {
             log_warn(TAG, "clock not readable (no chip, I2C error, or no valid time stored yet)");
         }
@@ -198,7 +198,7 @@ static bool hook_set_epoch(void *ctx, uint32_t epoch_utc_s)
         log_warn(TAG, "set time failed (%d)", rc);
         return false;
     }
-    log_info(TAG, "time set: 20%02u-%02u-%02u %02u:%02u:%02u UTC",
+    log_debug(TAG, "time set: 20%02u-%02u-%02u %02u:%02u:%02u UTC",
              (unsigned)t.year, (unsigned)t.month, (unsigned)t.day,
              (unsigned)t.hour, (unsigned)t.min, (unsigned)t.sec);
     return true;

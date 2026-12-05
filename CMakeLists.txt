@@ -31,11 +31,24 @@ message("Build type: " ${CMAKE_BUILD_TYPE})
 # Enable CMake support for ASM and C languages
 enable_language(C ASM)
 
+# Link-time optimisation: about -22 KB flash at SPLC_LOG_LEVEL 3 (gcc 13.2.1 measurement, not run on
+# a board yet). Needs the newlib stubs out of LTO: libc references _isatty/_fstat/... only from inside
+# the archive, which LTO cannot see. -DMESHWF_LTO=OFF gives the previous build.
+option(MESHWF_LTO "Build with -flto (smaller flash)" ON)
+if(MESHWF_LTO)
+    add_compile_options(-flto -ffat-lto-objects)
+    add_link_options(-flto)
+endif()
+
 # Create an executable object type
 add_executable(${CMAKE_PROJECT_NAME})
 
 # Add STM32CubeMX generated sources
 add_subdirectory(cmake/stm32cubemx)
+
+if(MESHWF_LTO)
+    set_source_files_properties(Core/Src/syscalls.c Core/Src/sysmem.c PROPERTIES COMPILE_OPTIONS "-fno-lto")
+endif()
 
 # SynaptixSDK: SimplePLC + ST67W611 Wi-Fi + board glue. Split in modules
 # (libs, components, services, ports, app); app/ attaches them to the executable.

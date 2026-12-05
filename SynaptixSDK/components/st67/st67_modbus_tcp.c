@@ -132,7 +132,7 @@ static int frame_check(const uint8_t *b, uint16_t len, uint16_t *adu)
 
 static void client_drop(client_t *c, const char *why)
 {
-    log_info(TAG, "client socket %d closed: %s", (int)c->sock, why);
+    log_debug(TAG, "client socket %d closed: %s", (int)c->sock, why);
     (void)W6X_Net_Close(c->sock);
     c->sock = -1;
     c->len  = 0U;
@@ -281,7 +281,7 @@ static void teardown(void)
     const int32_t ls = s_listener;
     if (ls >= 0) {
         const int32_t r = W6X_Net_Shutdown(ls, 1);
-        log_info(TAG, "listener %d shutdown -> %d", (int)ls, (int)r);
+        log_debug(TAG, "listener %d shutdown -> %d", (int)ls, (int)r);
         s_listener = -1;
         if (r != 0) {
             taskENTER_CRITICAL();
@@ -382,7 +382,7 @@ static bool release_stale_listener(void)
         s_stale_ls = -1;
     }
     taskEXIT_CRITICAL();
-    log_info(TAG, "stale listener %d released", (int)ls);
+    log_debug(TAG, "stale listener %d released", (int)ls);
     return true;
 }
 
@@ -454,7 +454,7 @@ static void accept_task(void *arg)
         }
         fail_streak = 0U;
         s_listener = ls;
-        log_info(TAG, "Modbus TCP slave listening on port %u (max %u clients)",
+        log_debug(TAG, "Modbus TCP slave listening on port %u (max %u clients)",
                  (unsigned)ST67_MBTCP_PORT, (unsigned)ST67_MBTCP_MAX_CLIENTS);
 
         while (s_listener == ls) {
@@ -472,7 +472,7 @@ static void accept_task(void *arg)
 
             const uint8_t *ip = (const uint8_t *)&peer.sin_addr.s_addr;
             s_stat.accepted++;
-            log_info(TAG, "client connected: socket %d from %u.%u.%u.%u:%u", (int)c, (unsigned)ip[0],
+            log_debug(TAG, "client connected: socket %d from %u.%u.%u.%u:%u", (int)c, (unsigned)ip[0],
                      (unsigned)ip[1], (unsigned)ip[2], (unsigned)ip[3],
                      (unsigned)PP_HTONS(peer.sin_port));
             if (xQueueSend(s_q_new, &c, 0) != pdTRUE) {
@@ -530,7 +530,7 @@ bool st67_modbus_tcp_create(modbus_transport_t *out, bool (*link_up)(void))
     out->unit_id = 1U;          /* ignored for TCP */
 
     created = true;
-    log_info(TAG, "created: port %u, %u clients max, waiting for a Wi-Fi IP",
+    log_debug(TAG, "created: port %u, %u clients max, waiting for a Wi-Fi IP",
              (unsigned)ST67_MBTCP_PORT, (unsigned)ST67_MBTCP_MAX_CLIENTS);
     return true;
 }

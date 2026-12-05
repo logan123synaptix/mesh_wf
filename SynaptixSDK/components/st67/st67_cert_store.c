@@ -488,7 +488,7 @@ int st67_cert_store_commit(uint8_t type, uint16_t expected_crc16)
         return ST67_CERT_ERR_STORAGE;
     }
     s_generation++;
-    log_info(TAG, "type %u stored: %u B at +0x%04lX seq %lu crc16 0x%04X", (unsigned)ty,
+    log_debug(TAG, "type %u stored: %u B at +0x%04lX seq %lu crc16 0x%04X", (unsigned)ty,
              (unsigned)s_live[ty].len, (unsigned long)rec_off, (unsigned long)s_live[ty].seq,
              (unsigned)s_live[ty].crc16);
     return ST67_CERT_OK;
@@ -519,7 +519,7 @@ void st67_cert_store_clear(void)
     erase_leave();
     s_clear_pending = false;
     s_generation++;
-    log_info(TAG, "all certificates erased");
+    log_debug(TAG, "all certificates erased");
 }
 
 void st67_cert_store_service(void)

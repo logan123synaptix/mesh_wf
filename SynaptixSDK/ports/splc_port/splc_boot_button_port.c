@@ -94,12 +94,12 @@ void splc_boot_button_poll(uint32_t now_ms)
         s_inited = true;
 #if SPLC_BOOT_BTN_ACTIVE_LEVEL < 0
         s_idle_level = level;
-        log_info(TAG, "button PA0: auto polarity, released level = %u (hold %u ms = bootloader; "
+        log_debug(TAG, "button PA0: auto polarity, released level = %u (hold %u ms = bootloader; "
                       "do not hold it at power-up)", (unsigned)s_idle_level,
                  (unsigned)SPLC_BOOT_BTN_HOLD_MS);
 #else
         s_idle_level = (SPLC_BOOT_BTN_ACTIVE_LEVEL == 1) ? 0U : 1U;
-        log_info(TAG, "button PA0: fixed polarity, pressed level = %d (hold %u ms = bootloader)",
+        log_debug(TAG, "button PA0: fixed polarity, pressed level = %d (hold %u ms = bootloader)",
                  (int)SPLC_BOOT_BTN_ACTIVE_LEVEL, (unsigned)SPLC_BOOT_BTN_HOLD_MS);
 #endif
         return;
@@ -123,7 +123,7 @@ void splc_boot_button_poll(uint32_t now_ms)
     }
 
     if ((int32_t)(now_ms - s_press_start_ms) >= (int32_t)SPLC_BOOT_BTN_HOLD_MS) {
-        log_info(TAG, "button held >= %u ms: jumping to the system bootloader at 0x%08lX",
+        log_debug(TAG, "button held >= %u ms: jumping to the system bootloader at 0x%08lX",
                  (unsigned)SPLC_BOOT_BTN_HOLD_MS, (unsigned long)SYSTEM_BOOTLOADER_ADDRESS);
         vTaskDelay(pdMS_TO_TICKS(100U));        /* let the log UART drain */
         enter_bootloader_mode();

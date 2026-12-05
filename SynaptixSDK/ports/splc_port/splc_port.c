@@ -204,7 +204,7 @@ static void host_probe(void)
         return;
     }
     if (s_probe_absent_logged) {
-        log_info(TAG, "ST67 module detected, starting the driver");
+        log_debug(TAG, "ST67 module detected, starting the driver");
     }
     s_host_state = HOST_BRINGUP;
 }
@@ -256,7 +256,7 @@ static void host_bringup(void)
         log_error(TAG, "ST67 bring-up failed: %s", st67w611_status_string(st));
     } else {
         s_st67_stage = ST67_STAGE_READY;
-        log_info(TAG, "ST67 READY");
+        log_debug(TAG, "ST67 READY");
         splc_wifi_port_set_ready(true);   /* from now on connect / scan are accepted */
     }
     plc_wdt_alive(SPLC_WDT_CH_NET);   /* bring-up over: back to the normal deadline */
@@ -345,10 +345,10 @@ bool splc_host_init(void)
     splc_wdt_port_boot_report();   /* reset cause + IWDG settings (needs the logger) */
 #if SPLC_SYSTAG_ENABLE && (SPLC_SYSTAG_COMM_SRC != 0)
     plc_systag_set_comm_ok_fn(systag_comm_ok);   /* before the first scan; without it SYS_COMM_OK = 1 */
-    log_info(TAG, "System Tags: SYS_COMM_OK source = %d (1 = Wi-Fi IP, 2 = MQTT connected)",
+    log_debug(TAG, "System Tags: SYS_COMM_OK source = %d (1 = Wi-Fi IP, 2 = MQTT connected)",
              (int)SPLC_SYSTAG_COMM_SRC);
 #elif SPLC_SYSTAG_ENABLE
-    log_info(TAG, "System Tags: no SYS_COMM_OK source registered, SYS_COMM_OK = 1");
+    log_debug(TAG, "System Tags: no SYS_COMM_OK source registered, SYS_COMM_OK = 1");
 #endif
     splc_rtc_port_init();    /* external RTC (I2C1): chip init + plc_rtc hooks, before the first scan */
     boot_kick();
@@ -366,11 +366,11 @@ bool splc_host_init(void)
         } else if (!plc_modbus_cfg_add_transport(&tcp_tr)) {
             log_error(TAG, "Modbus TCP: plc_modbus_cfg_add_transport failed");
         } else {
-            log_info(TAG, "Modbus TCP slave registered as App-link transport");
+            log_debug(TAG, "Modbus TCP slave registered as App-link transport");
         }
     }
 #else
-    log_info(TAG, "Modbus TCP: not built in this firmware (SPLC_MODBUS_TCP_ENABLE OFF)");
+    log_debug(TAG, "Modbus TCP: not built in this firmware (SPLC_MODBUS_TCP_ENABLE OFF)");
 #endif
 
     /* Last: the engine step, so no scan runs from a pump during the init above. */

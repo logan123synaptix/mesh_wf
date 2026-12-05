@@ -268,7 +268,7 @@ static void sub_snapshot(void)
 
     for (uint8_t i = 0U; i < PLC_MQTT_SUB_BLOCKS; i++) {
         if (b.want[i]) {
-            log_info(TAG, "subscribe wanted: block %u topic \"%s\" qos %u",
+            log_debug(TAG, "subscribe wanted: block %u topic \"%s\" qos %u",
                      (unsigned)i, b.topic[i], (unsigned)b.qos[i]);
         }
     }
@@ -360,7 +360,7 @@ static int tls_commit(void *ctx, uint8_t type, uint16_t crc16)
      * what it wrote and returns ST67_CERT_ERR_CRC (STATUS 3) on a mismatch. */
     const int rc = st67_cert_store_commit(type, crc16);
     if (rc == 0) {
-        log_info(TAG, "certificate type %u stored (active mask 0x%02X, crc16 0x%04X)", (unsigned)type,
+        log_debug(TAG, "certificate type %u stored (active mask 0x%02X, crc16 0x%04X)", (unsigned)type,
                  (unsigned)st67_cert_store_mask(), (unsigned)crc16);
     } else {
         log_warn(TAG, "certificate type %u commit failed: %d (crc16 0x%04X)", (unsigned)type, rc,
@@ -463,7 +463,7 @@ void sx_mqtt_pump(uint32_t now_ms)
         taskEXIT_CRITICAL();
 
         if (use_app) {
-            log_info(TAG, "target broker %s:%u (from App%s%s), generation %u", cfg.host, (unsigned)cfg.port,
+            log_debug(TAG, "target broker %s:%u (from App%s%s), generation %u", cfg.host, (unsigned)cfg.port,
                      cfg.use_tls ? (cfg.use_mtls ? ", mTLS" : ", TLS") : "",
                      cfg.will_enabled ? ", Last Will" : "", (unsigned)gen);
         } else {
@@ -671,7 +671,7 @@ static void sub_apply(uint32_t now_ms)
         if (r == ST67_MQTT_OK) {
             strcpy(s_sub_topic[free_slot], box.topic[j]);
             s_sub_on[free_slot] = true;
-            log_info(TAG, "subscribed \"%s\"", box.topic[j]);
+            log_debug(TAG, "subscribed \"%s\"", box.topic[j]);
         } else if (r == ST67_MQTT_ERR_ARG || r == ST67_MQTT_ERR_TOO_LONG) {
             log_warn(TAG, "topic \"%s\" refused (%d): not subscribed", box.topic[j], (int)r);   /* retrying cannot help */
         } else {
@@ -904,7 +904,7 @@ static void try_connect(uint32_t now_ms)
         s_streak_seq  = box.seq;
         s_dead_streak = 0U;
     }
-    log_info(TAG, "connecting to %s:%u (%s%s)", box.cfg.host, (unsigned)box.cfg.port,
+    log_debug(TAG, "connecting to %s:%u (%s%s)", box.cfg.host, (unsigned)box.cfg.port,
              box.from_app ? "App" : "default", box.cfg.use_tls ? (box.cfg.use_mtls ? ", mTLS" : ", TLS") : "");
 
     const st67_mqtt_status_t r = st67_mqtt_connect(&box.cfg, SX_MQTT_CONNECT_TIMEOUT_MS);
@@ -933,7 +933,7 @@ static void try_connect(uint32_t now_ms)
 #if SPLC_MQTT_SUB_ENABLE
     sub_session_reset();                 /* a fresh session starts with no subscriptions */
 #endif
-    log_info(TAG, "MQTT connected (generation %u)", (unsigned)box.generation);
+    log_debug(TAG, "MQTT connected (generation %u)", (unsigned)box.generation);
 }
 
 static void send_one(uint32_t now_ms)
@@ -1014,7 +1014,7 @@ static void module_wipe_service(uint32_t now_ms)
     s_wipe_pending = false;              /* a clear that arrives during the call sets it again */
     if (st67_mqtt_wipe_certs() == ST67_MQTT_OK) {
         s_wipe_tries = 0U;
-        log_info(TAG, "TLS files removed from the module");
+        log_debug(TAG, "TLS files removed from the module");
         return;
     }
     if (++s_wipe_tries >= WIPE_MAX_TRIES) {
@@ -1096,14 +1096,14 @@ void sx_mqtt_service(uint32_t now_ms, bool link_up)
         seq = s_box.seq;
         taskEXIT_CRITICAL();
         if (seq != s_conn_seq) {         /* the App changed the broker: reconnect at once */
-            log_info(TAG, "broker config changed, reconnecting");
+            log_debug(TAG, "broker config changed, reconnecting");
             (void)st67_mqtt_disconnect();
             go_down(now_ms, 0U, false);
             s_backoff_ms = SX_MQTT_BACKOFF_MIN_MS;
             break;
         }
         if (s_reset_streak != 0U && (uint32_t)(now_ms - s_conn_since_ms) >= SX_MQTT_STABLE_CLEAR_MS) {
-            log_info(TAG, "MQTT stable for %u s: restart counter cleared (%u)", (unsigned)(SX_MQTT_STABLE_CLEAR_MS / 1000U),
+            log_debug(TAG, "MQTT stable for %u s: restart counter cleared (%u)", (unsigned)(SX_MQTT_STABLE_CLEAR_MS / 1000U),
                      (unsigned)s_reset_streak);
             s_reset_streak = 0U;
         }

@@ -231,7 +231,7 @@ static int frame_check(const uint8_t *b, uint16_t len, uint16_t *adu)
 
 static void client_drop(const char *why)
 {
-    log_info(TAG, "client socket %d closed: %s", (int)s_client, why);
+    log_debug(TAG, "client socket %d closed: %s", (int)s_client, why);
     (void)VCALL("close", W6X_Net_Close(s_client));
     s_client = -1;
     s_len = 0U;
@@ -268,7 +268,7 @@ static bool release_stale_listener(void)
         return false;
     }
     s_stale_ls = -1;
-    log_info(TAG, "stale listener %d released", (int)ls);
+    log_debug(TAG, "stale listener %d released", (int)ls);
     return true;
 }
 
@@ -325,7 +325,7 @@ static void teardown(void)
     const int32_t ls = s_listener;
     if (ls >= 0) {
         const int32_t r = VCALL("shutdown", W6X_Net_Shutdown(ls, 1));
-        log_info(TAG, "listener %d shutdown -> %d", (int)ls, (int)r);
+        log_debug(TAG, "listener %d shutdown -> %d", (int)ls, (int)r);
         s_listener = -1;
         if (r != 0) {
             s_stale_ls = ls;                   /* released later, before the next listen */
@@ -382,7 +382,7 @@ static void phase_open(uint32_t now)
     s_listener = ls;
     (void)mask_take_all();                     /* nothing can belong to a client of this listener yet */
     s_phase = PH_LISTEN;
-    log_info(TAG, "Modbus TCP slave listening on port %u (1 client)", (unsigned)ST67_MBTCP_PORT);
+    log_debug(TAG, "Modbus TCP slave listening on port %u (1 client)", (unsigned)ST67_MBTCP_PORT);
 }
 
 /* No client held: accept only when the hook reported data (so the connection exists and Accept returns
@@ -444,7 +444,7 @@ static void phase_listen(uint32_t now)
 
     const uint8_t *ip = (const uint8_t *)&peer.sin_addr.s_addr;
     s_stat.accepted++;
-    log_info(TAG, "client connected: socket %d link %u from %u.%u.%u.%u:%u", (int)c, (unsigned)link,
+    log_debug(TAG, "client connected: socket %d link %u from %u.%u.%u.%u:%u", (int)c, (unsigned)link,
              (unsigned)ip[0], (unsigned)ip[1], (unsigned)ip[2], (unsigned)ip[3],
              (unsigned)PP_HTONS(peer.sin_port));
     s_client           = c;
@@ -663,6 +663,6 @@ bool st67_modbus_tcp_create(modbus_transport_t *out, bool (*link_up)(void))
     out->unit_id = 1U;          /* ignored for TCP */
 
     created = true;
-    log_info(TAG, "created (non-OS): port %u, 1 client, waiting for a Wi-Fi IP", (unsigned)ST67_MBTCP_PORT);
+    log_debug(TAG, "created (non-OS): port %u, 1 client, waiting for a Wi-Fi IP", (unsigned)ST67_MBTCP_PORT);
     return true;
 }

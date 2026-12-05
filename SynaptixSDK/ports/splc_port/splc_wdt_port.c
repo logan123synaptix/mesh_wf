@@ -78,7 +78,7 @@ bool splc_wdt_port_start(void)
 void splc_wdt_port_boot_report(void)
 {
     /* RCC reset flags. BOR is also set after a power-up. */
-    log_info(TAG, "reset cause: IWDG=%d WWDG=%d SOFT=%d PIN=%d BOR=%d LPWR=%d",
+    log_debug(TAG, "reset cause: IWDG=%d WWDG=%d SOFT=%d PIN=%d BOR=%d LPWR=%d",
              (int)(__HAL_RCC_GET_FLAG(RCC_FLAG_IWDGRST) != 0U),
              (int)(__HAL_RCC_GET_FLAG(RCC_FLAG_WWDGRST) != 0U),
              (int)(__HAL_RCC_GET_FLAG(RCC_FLAG_SFTRST) != 0U),
@@ -107,7 +107,7 @@ void splc_wdt_port_boot_report(void)
         log_warn(TAG, "IWDG timeout differs by more than about 20 percent from SPLC_WDG_HW_TIMEOUT_MS: "
                       "fix the CubeMX values or the option");
     }
-    log_info(TAG, "supervisor: service %u ms, channel PLC %u ms, channel NET %u ms, boot grace %u ms",
+    log_debug(TAG, "supervisor: service %u ms, channel PLC %u ms, channel NET %u ms, boot grace %u ms",
              (unsigned)SPLC_WDG_SERVICE_MS, (unsigned)SPLC_WDG_PLC_TIMEOUT_MS,
              (unsigned)SPLC_WDG_NET_TIMEOUT_MS, (unsigned)SPLC_WDG_BOOT_GRACE_MS);
 }
