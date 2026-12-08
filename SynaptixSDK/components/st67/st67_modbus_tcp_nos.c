@@ -75,9 +75,10 @@ static void __attribute__((noinline)) vcall_note(const char *name, uint32_t dt, 
 /* MBAP header: transaction(2) protocol(2) length(2), then `length` bytes (unit id + PDU). */
 #define MBAP_HDR        6U
 #define MBAP_MIN_LEN    2U
-#define MBAP_MAX_LEN    254U
-#define MBAP_MAX_ADU    (MBAP_HDR + MBAP_MAX_LEN)      /* 260 */
+#define MBAP_MAX_LEN    ST67_MBTCP_NOS_MAX_LEN         /* 254 by default, see st67_modbus_tcp.h */
+#define MBAP_MAX_ADU    (MBAP_HDR + MBAP_MAX_LEN)      /* 260 by default */
 #define RX_BUF          (2U * MBAP_MAX_ADU)            /* one frame + the start of the next */
+_Static_assert(MBAP_MAX_LEN >= 254U && MBAP_MAX_LEN <= 1059U, "ST67_MBTCP_NOS_MAX_LEN must be 254..1059");
 
 #define NOS_BACKLOG     1                              /* one client in phase 1 = one module link */
 #define ACCEPT_RETRY_MS 500U
@@ -131,116 +132,6 @@ static struct {
     uint32_t accepted, rejected, dropped, req, rsp, no_rsp, stale_data;
 } s_stat;
 
-/* ---- DIAG (temporary measurement; ST67_MBTCP_DIAG = 0 removes all of it) ---------------------------- */
-#ifndef ST67_MBTCP_DIAG
-#define ST67_MBTCP_DIAG 1
-#endif
-/* EXPERIMENT: busy-wait this many ms in the engine step on every ST67_MBTCP_TEST_STALL_EVERY-th request.
- * It emulates a blocking ECC computation in the super-loop (the pump, the IWDG supervisor and service()
- * all stop meanwhile). 0 = off. Try 300, then 800: the IWDG may reset the board, that is a result too. */
-#ifndef ST67_MBTCP_TEST_STALL_MS
-#define ST67_MBTCP_TEST_STALL_MS 0U
-#endif
-#ifndef ST67_MBTCP_TEST_STALL_EVERY
-#define ST67_MBTCP_TEST_STALL_EVERY 20U
-#endif
-
-#if ST67_MBTCP_DIAG
-#define DIAG_NB 6U
-static const uint32_t k_lat_edge[DIAG_NB - 1U] = { 50U, 100U, 250U, 450U, 500U };
-static const uint32_t k_gap_edge[DIAG_NB - 1U] = { 60U, 260U, 500U, 1000U, 2000U };
-static uint32_t s_h_lat[DIAG_NB];                      /* request -> answer sent */
-static uint32_t s_h_gap[DIAG_NB];                      /* time between two service() passes */
-static uint32_t s_lat_max, s_take_max, s_eng_max, s_snd_max, s_gap_max;
-static uint32_t s_last_svc_ms;
-static bool     s_gap_valid;
-static uint32_t s_next_diag_ms;
-
-static uint32_t diag_bucket(const uint32_t *edge, uint32_t v)
-{
-    uint32_t i = 0U;
-    while (i < (DIAG_NB - 1U) && v >= edge[i]) {
-        i++;
-    }
-    return i;
-}
-
-static void diag_gap(uint32_t now)
-{
-    if (s_gap_valid) {
-        const uint32_t g = (uint32_t)(now - s_last_svc_ms);
-        s_h_gap[diag_bucket(k_gap_edge, g)]++;
-        if (g > s_gap_max) {
-            s_gap_max = g;
-        }
-    }
-    s_last_svc_ms = now;
-    s_gap_valid = true;
-}
-
-/* take = request read by service() -> engine read it; eng = engine read -> engine answered;
- * snd = answer ready -> answer sent (this is the wait for the next service() pass plus the Send call). */
-static void diag_lat(uint32_t t_req, uint32_t t_taken, uint32_t t_rsp)
-{
-    const uint32_t t_end = ST67_MBTCP_TICK();
-    const uint32_t tot = (uint32_t)(t_end - t_req);
-    const uint32_t take = (uint32_t)(t_taken - t_req);
-    const uint32_t eng = (uint32_t)(t_rsp - t_taken);
-    const uint32_t snd = (uint32_t)(t_end - t_rsp);
-    s_h_lat[diag_bucket(k_lat_edge, tot)]++;
-    if (tot > s_lat_max)   { s_lat_max = tot; }
-    if (take > s_take_max) { s_take_max = take; }
-    if (eng > s_eng_max)   { s_eng_max = eng; }
-    if (snd > s_snd_max)   { s_snd_max = snd; }
-}
-
-static void diag_report(uint32_t now)
-{
-    if ((int32_t)(now - s_next_diag_ms) < 0) {      /* not due yet (due() is defined further down) */
-        return;
-    }
-    s_next_diag_ms = now + STAT_PERIOD_MS;
-    log_info(TAG, "DIAG lat ms <50:%u <100:%u <250:%u <450:%u <500:%u >=500:%u",
-             (unsigned)s_h_lat[0], (unsigned)s_h_lat[1], (unsigned)s_h_lat[2], (unsigned)s_h_lat[3],
-             (unsigned)s_h_lat[4], (unsigned)s_h_lat[5]);
-    log_info(TAG, "DIAG lat max tot=%u take=%u eng=%u snd=%u | req=%u rsp=%u no_rsp=%u dropped=%u",
-             (unsigned)s_lat_max, (unsigned)s_take_max, (unsigned)s_eng_max, (unsigned)s_snd_max,
-             (unsigned)s_stat.req, (unsigned)s_stat.rsp, (unsigned)s_stat.no_rsp, (unsigned)s_stat.dropped);
-    log_info(TAG, "DIAG gap ms <60:%u <260:%u <500:%u <1000:%u <2000:%u >=2000:%u max=%u max_call=%u",
-             (unsigned)s_h_gap[0], (unsigned)s_h_gap[1], (unsigned)s_h_gap[2], (unsigned)s_h_gap[3],
-             (unsigned)s_h_gap[4], (unsigned)s_h_gap[5], (unsigned)s_gap_max, (unsigned)s_max_call_ms);
-    log_info(TAG, "DIAG state phase=%u client=%d link=%u accepted=%u rejected=%u stale_data=%u idle=%u ms",
-             (unsigned)s_phase, (int)s_client, (unsigned)s_link_id, (unsigned)s_stat.accepted,
-             (unsigned)s_stat.rejected, (unsigned)s_stat.stale_data,
-             (unsigned)((s_client >= 0) ? (uint32_t)(now - s_last_rx_ms) : 0U));
-}
-#define DIAG_GAP(NOW)          diag_gap(NOW)
-#define DIAG_GAP_RESET()       (s_gap_valid = false)
-#define DIAG_LAT(A, B, C)      diag_lat((A), (B), (C))
-#define DIAG_REPORT(NOW)       diag_report(NOW)
-#else
-#define DIAG_GAP(NOW)          ((void)0)
-#define DIAG_GAP_RESET()       ((void)0)
-#define DIAG_LAT(A, B, C)      ((void)0)
-#define DIAG_REPORT(NOW)       ((void)0)
-#endif
-
-#if ST67_MBTCP_TEST_STALL_MS > 0U
-static void test_stall(void)
-{
-    static uint32_t n;
-    if ((++n % ST67_MBTCP_TEST_STALL_EVERY) != 0U) {
-        return;
-    }
-    log_warn(TAG, "TEST: stalling the engine step for %u ms (request %u)", (unsigned)ST67_MBTCP_TEST_STALL_MS,
-             (unsigned)n);
-    const uint32_t t0 = ST67_MBTCP_TICK();
-    while ((uint32_t)(ST67_MBTCP_TICK() - t0) < (uint32_t)ST67_MBTCP_TEST_STALL_MS) {
-    }
-}
-#endif
-/* ---- end DIAG --------------------------------------------------------------------------------------- */
-
 static bool due(uint32_t now, uint32_t t)
 {
     return (int32_t)(now - t) >= 0;
@@ -290,11 +181,6 @@ static int32_t tr_read(uint8_t *buf, uint16_t count, int32_t timeout_ms, void *c
     if (x_get() != X_REQ_READY) {
         return 0;                              /* no request (or no client): not an error */
     }
-#if ST67_MBTCP_TEST_STALL_MS > 0U
-    if (s_req_pos == 0U) {
-        test_stall();
-    }
-#endif
     const uint16_t left = (uint16_t)(s_req_len - s_req_pos);
     const uint16_t n = (count < left) ? count : left;
     memcpy(buf, &s_req[s_req_pos], n);
@@ -346,7 +232,7 @@ static int frame_check(const uint8_t *b, uint16_t len, uint16_t *adu)
 
 static void client_drop(const char *why)
 {
-    log_info(TAG, "client socket %d closed: %s", (int)s_client, why);   /* DIAG: was log_debug (hidden at level 3) */
+    log_debug(TAG, "client socket %d closed: %s", (int)s_client, why);
     (void)VCALL("close", W6X_Net_Close(s_client));
     s_client = -1;
     s_len = 0U;
@@ -524,7 +410,7 @@ static void phase_listen(uint32_t now)
         /* gone (or the query failed): forget that data, never call Accept for it */
         (void)__atomic_fetch_and(&s_data_mask, ~(1UL << link), __ATOMIC_SEQ_CST);
         s_stat.stale_data++;
-        log_info(TAG, "data on link %u but no such connection (status %d): ignored", (unsigned)link,
+        log_debug(TAG, "data on link %u but no such connection (status %d): ignored", (unsigned)link,
                   (int)gs);
         return;
     }
@@ -559,7 +445,7 @@ static void phase_listen(uint32_t now)
 
     const uint8_t *ip = (const uint8_t *)&peer.sin_addr.s_addr;
     s_stat.accepted++;
-    log_info(TAG, "client connected: socket %d link %u from %u.%u.%u.%u:%u", (int)c, (unsigned)link,
+    log_debug(TAG, "client connected: socket %d link %u from %u.%u.%u.%u:%u", (int)c, (unsigned)link,
              (unsigned)ip[0], (unsigned)ip[1], (unsigned)ip[2], (unsigned)ip[3],
              (unsigned)PP_HTONS(peer.sin_port));
     s_client           = c;
@@ -670,7 +556,6 @@ static void phase_serve(uint32_t now)
             return;
         }
         s_stat.rsp++;
-        DIAG_LAT(s_req_t0_ms, s_taken_ms, s_rsp_at_ms);
         log_debug(TAG, "req %uB -> rsp %uB in %u ms (tid=0x%02X%02X fc=0x%02X)", (unsigned)s_req_len,
                   (unsigned)rlen, (unsigned)(now - s_req_t0_ms), (unsigned)s_req[0], (unsigned)s_req[1],
                   (unsigned)((s_req_len > 7U) ? s_req[7] : 0U));
@@ -719,7 +604,6 @@ void st67_modbus_tcp_service(uint32_t now_ms)
         return;
     }
     if (!s_link_up()) {
-        DIAG_GAP_RESET();
         if (s_phase != PH_LINK_DOWN) {
             log_warn(TAG, "Wi-Fi link down: closing the client and the listener");
             teardown();
@@ -733,7 +617,6 @@ void st67_modbus_tcp_service(uint32_t now_ms)
         s_stale_tries = 0U;
     }
 
-    DIAG_GAP(now_ms);
     switch (s_phase) {
     case PH_RELEASE_STALE: phase_release_stale(now_ms); break;
     case PH_OPEN:          phase_open(now_ms);          break;
@@ -744,7 +627,6 @@ void st67_modbus_tcp_service(uint32_t now_ms)
         phase_serve(now_ms);
     }
 
-    DIAG_REPORT(now_ms);
     if (due(now_ms, s_next_stat_ms)) {
         s_next_stat_ms = now_ms + STAT_PERIOD_MS;
         log_debug(TAG, "stats client=%d accepted=%u rejected=%u dropped=%u req=%u rsp=%u no_rsp=%u "

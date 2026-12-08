@@ -15,7 +15,14 @@ add_library(meshwf_splc_port OBJECT
     splc_indicators_port.c
     splc_boot_button_port.c
     splc_wdt_port.c
+    # TEMPORARY: ECC timing
+    plc_ecc_bench.c
+    ../../libs/simple_plc/libs/micro_ecc/uECC.c
 )
+target_include_directories(meshwf_splc_port PRIVATE
+    ${CMAKE_CURRENT_LIST_DIR}/../../libs/simple_plc/libs/micro_ecc
+)
+set_source_files_properties(../../libs/simple_plc/libs/micro_ecc/uECC.c PROPERTIES COMPILE_OPTIONS "-O2")
 
 target_include_directories(meshwf_splc_port PUBLIC
     ${CMAKE_CURRENT_LIST_DIR}

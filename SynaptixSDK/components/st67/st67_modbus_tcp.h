@@ -78,8 +78,15 @@
 #ifndef ST67_MBTCP_NOS_SLOW_MS
 #define ST67_MBTCP_NOS_SLOW_MS       50U
 #endif
+/* NON-OS only. Largest MBAP length field accepted (unit id + PDU). 254 = plain Modbus TCP, the default and the
+ * same behaviour as before. For a TEST of longer frames (secure frames, ICD 15: up to 1059) build with
+ * -DST67_MBTCP_NOS_MAX_LEN=1059U. Costs RAM: s_buf = 2 frames, s_req, s_rsp = 1 frame each, so
+ * 4 * (6 + MAX_LEN) bytes (1040 B at 254, 4260 B at 1059). */
+#ifndef ST67_MBTCP_NOS_MAX_LEN
+#define ST67_MBTCP_NOS_MAX_LEN       254U
+#endif
 #ifndef ST67_MBTCP_NOS_POLL_MS
-#define ST67_MBTCP_NOS_POLL_MS       0U
+#define ST67_MBTCP_NOS_POLL_MS       250U
 #endif
 
 #ifdef __cplusplus
