@@ -29,6 +29,10 @@ if not exist build\release\build.ninja (
 )
 echo Building Release...
 cmake --build build\release -j%JOBS%
+if errorlevel 1 goto error
+arm-none-eabi-objcopy -O ihex %ELF% %HEX%
+if errorlevel 1 goto error
+echo [+] HEX: %HEX%
 goto end
 
 :debug

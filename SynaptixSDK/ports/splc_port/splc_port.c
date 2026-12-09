@@ -4,7 +4,6 @@
 #include "splc_rtc_port.h"
 #include "splc_indicators_port.h"
 #include "splc_boot_button_port.h"   /* PA0 held 7 s -> system bootloader (DFU) */
-#include "plc_ecc_bench.h"       /* TEMPORARY: ECC timing */
 #include "splc_wdt_port.h"           /* IWDG supervisor (SPLC_WDG_ENABLE), channel NET of the ST67 state machine */
 #include "sx_mqtt.h"
 #if SPLC_MODBUS_TCP
@@ -344,13 +343,6 @@ bool splc_host_init(void)
     plc_engine_init();   /* board_hw_init() runs inside: log UART, DI/DO, RS485 link */
     boot_kick();
     splc_wdt_port_boot_report();   /* reset cause + IWDG settings (needs the logger) */
-    {   /* TEMPORARY: ECC timing */
-        plc_ecc_bench_t b;
-        plc_ecc_bench_run(&b, boot_kick);
-        log_error(TAG, "ECC BENCH ok=%u cpu=%lu make_key=%lu us shared=%lu us sign=%lu us",
-                  (unsigned)b.ok, (unsigned long)b.cpu_hz, (unsigned long)b.make_key_us,
-                  (unsigned long)b.shared_us, (unsigned long)b.sign_us);
-    }
 #if SPLC_SYSTAG_ENABLE && (SPLC_SYSTAG_COMM_SRC != 0)
     plc_systag_set_comm_ok_fn(systag_comm_ok);   /* before the first scan; without it SYS_COMM_OK = 1 */
     log_debug(TAG, "System Tags: SYS_COMM_OK source = %d (1 = Wi-Fi IP, 2 = MQTT connected)",
