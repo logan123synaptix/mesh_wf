@@ -30,6 +30,8 @@ target_include_directories(splc_components INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/pwd
     ${CMAKE_CURRENT_SOURCE_DIR}/spi
     ${CMAKE_CURRENT_SOURCE_DIR}/i2c
+    ${CMAKE_CURRENT_SOURCE_DIR}/trng
+    ${CMAKE_CURRENT_SOURCE_DIR}/hash
 )
 
 # sx_os.h (components/os/) is only the contract; its FreeRTOS implementation
