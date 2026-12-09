@@ -96,7 +96,7 @@
  * after the IWDG is configured in CubeMX (software start, window = maximum, handle hiwdg; the
  * timeout below must match its prescaler/reload) and the project was regenerated. Not built or
  * tried on the board yet: start with the generous values below and read the boot log. */
-#define SPLC_WDG_ENABLE               0
+#define SPLC_WDG_ENABLE               1
 #define SPLC_WDG_HW_TIMEOUT_MS        5000U   /* what CubeMX is set to; checked against hiwdg at boot */
 #define SPLC_WDG_SERVICE_MS           500U    /* supervisor period */
 #define SPLC_WDG_PLC_TIMEOUT_MS       2000U   /* engine task: gap between two plc_engine_poll() */

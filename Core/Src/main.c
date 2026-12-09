@@ -113,7 +113,7 @@ int main(void)
   MX_I2C1_Init();
   MX_SPI1_Init();
   MX_USART2_UART_Init();
-  // MX_IWDG_Init();
+  MX_IWDG_Init();
   MX_HASH_Init();
   MX_RNG_Init();
   /* USER CODE BEGIN 2 */
