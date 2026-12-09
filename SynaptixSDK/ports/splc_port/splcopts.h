@@ -103,5 +103,6 @@
 #define SPLC_MQTT_PAYLOAD_MAX         512U
 
 #define SPLC_PULSE_ENABLE             1
+#define SPLC_SECURE_ENABLE            0
 
 #endif /* SPLCOPTS_H */
