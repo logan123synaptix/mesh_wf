@@ -32,6 +32,10 @@
  * Both are implemented in board_wifi_io.c; this is the only switch. */
 #define SPLC_PORT_USB_CDC             1
 
+/* Secure link (FC 0x64 handshake + encrypted data): reads the 256 B security block at SPLC_FLASH_SECURITY_ADDR.
+ * Needs services/plc_secure_service/splc_dev_keys.h. 0 = off, plain Modbus as before. */
+#define SPLC_SECURE_ENABLE            1
+
 /* Engine */
 #define PLC_SCAN_INTERVAL_MS          10U
 #define PLC_PVD_EMERGENCY_SAVE_ENABLE 1
@@ -103,6 +107,5 @@
 #define SPLC_MQTT_PAYLOAD_MAX         512U
 
 #define SPLC_PULSE_ENABLE             1
-#define SPLC_SECURE_ENABLE            0
 
 #endif /* SPLCOPTS_H */
