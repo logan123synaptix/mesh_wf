@@ -18,10 +18,12 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "hash.h"
 #include "i2c.h"
 #include "icache.h"
 #include "iwdg.h"
 #include "usart.h"
+#include "rng.h"
 #include "rtc.h"
 #include "spi.h"
 #include "tim.h"
@@ -112,6 +114,8 @@ int main(void)
   MX_SPI1_Init();
   MX_USART2_UART_Init();
   MX_IWDG_Init();
+  MX_HASH_Init();
+  MX_RNG_Init();
   /* USER CODE BEGIN 2 */
   app_init();
   /* USER CODE END 2 */
