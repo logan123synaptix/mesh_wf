@@ -21,6 +21,7 @@
 
 #include "plc_engine.h"
 #include "plc_modbus_cfg.h"
+#include "plc_secure_service.h"   /* wrap the TCP App-link like the board transport (plc_engine.c) */
 #include "plc_systag.h"        /* System Tags 1000..1007 / Modbus 0x0820: SYS_COMM_OK source */
 #include "sx_adc.h"
 #include "splc_opt.h"
@@ -360,9 +361,13 @@ bool splc_host_init(void)
     /* Modbus TCP slave: second App-link transport next to USB. Driven by st67_modbus_tcp_service() in
      * host_service(); not built while the CMake option SPLC_MODBUS_TCP_ENABLE is OFF (default here). */
     {
+        modbus_transport_t tcp_raw;
         modbus_transport_t tcp_tr;
-        if (!st67_modbus_tcp_create(&tcp_tr, splc_wifi_port_has_ip)) {
+        if (!st67_modbus_tcp_create(&tcp_raw, splc_wifi_port_has_ip)) {
             log_error(TAG, "Modbus TCP: create failed, TCP slave is off");
+        } else if (!plc_secure_service_wrap(&tcp_raw, &tcp_tr)) {
+            /* No secure link slot: never leave Modbus TCP open next to a STRICT USB link. */
+            log_error(TAG, "Modbus TCP: secure wrap failed, TCP slave is off");
         } else if (!plc_modbus_cfg_add_transport(&tcp_tr)) {
             log_error(TAG, "Modbus TCP: plc_modbus_cfg_add_transport failed");
         } else {
