@@ -23,4 +23,5 @@ int32_t W6X_Net_Connect(int32_t s, const struct sockaddr *a, socklen_t l);
 ssize_t W6X_Net_Send(int32_t s, const void *b, size_t n, int32_t f);
 ssize_t W6X_Net_Recv(int32_t s, void *b, size_t n, int32_t f);
 int32_t W6X_Net_Close(int32_t s);
+uint32_t test_tick(void);   /* defined by the test, used through SX_HTTP_TICK */
 #endif
