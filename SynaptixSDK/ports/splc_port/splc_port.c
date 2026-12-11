@@ -6,6 +6,9 @@
 #include "splc_boot_button_port.h"   /* PA0 held 7 s -> system bootloader (DFU) */
 #include "splc_wdt_port.h"           /* IWDG supervisor (SPLC_WDG_ENABLE), channel NET of the ST67 state machine */
 #include "sx_mqtt.h"
+#if SPLC_HTTP_HOST
+#include "sx_http.h"          /* HTTP_CLIENT Outbound slots (non-OS) */
+#endif
 #if SPLC_MODBUS_TCP
 #include "st67_modbus_tcp.h"   /* Modbus TCP slave over the ST67 sockets (non-OS: st67_modbus_tcp_service) */
 #endif
@@ -273,6 +276,9 @@ static void host_service(void)
     splc_wifi_port_service(SPLC_HOST_ST67_LOOP_MS);
     if (s_st67_ok) {
         sx_mqtt_service(HAL_GetTick(), splc_wifi_port_has_ip());
+#if SPLC_HTTP_HOST
+        sx_http_service(HAL_GetTick(), splc_wifi_port_has_ip());
+#endif
 #if SPLC_MODBUS_TCP
         st67_modbus_tcp_service(HAL_GetTick());   /* Modbus TCP slave state machine (never blocks long) */
 #endif
@@ -340,6 +346,9 @@ bool splc_host_init(void)
 #endif
 
     sx_mqtt_init();      /* register the publish callback BEFORE the engine starts (plc_mqtt.h) */
+#if SPLC_HTTP_HOST
+    sx_http_init();      /* registers the HTTP request function: capability bit 12 */
+#endif
     boot_kick();
     plc_engine_init();   /* board_hw_init() runs inside: log UART, DI/DO, RS485 link */
     boot_kick();

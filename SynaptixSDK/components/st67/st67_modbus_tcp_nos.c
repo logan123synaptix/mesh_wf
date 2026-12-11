@@ -406,7 +406,9 @@ static void phase_listen(uint32_t now)
     uint8_t  proto = 0U, type = 0U;
     uint32_t rip = 0U, rport = 0U, lport = 0U;
     const W6X_Status_t gs = VCALL("connstatus", W6X_Net_GetConnectionStatus(link, &proto, &rip, &rport, &lport, &type));
-    if (gs != W6X_STATUS_OK || rport == 0U) {
+    /* type 1 = a client of our server. An outgoing connection (HTTP) must never reach Accept: the vendor
+     * would wait for ever for a free connection. */
+    if (gs != W6X_STATUS_OK || rport == 0U || type != 1U) {
         /* gone (or the query failed): forget that data, never call Accept for it */
         (void)__atomic_fetch_and(&s_data_mask, ~(1UL << link), __ATOMIC_SEQ_CST);
         s_stat.stale_data++;

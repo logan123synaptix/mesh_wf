@@ -35,3 +35,6 @@ target_link_libraries(meshwf_splc_port PRIVATE
     sx_rtc
     stm32cubemx
 )
+if(ST67W611_NON_OS)
+    target_link_libraries(meshwf_splc_port PRIVATE sx_http)   # SPLC_HTTP_HOST
+endif()
