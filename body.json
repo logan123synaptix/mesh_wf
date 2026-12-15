@@ -1,0 +1,1 @@
+{"schema_version":1,"device_id":"3c2301075b33499f89975e8eafb2cd99","phase_count":1,"measurements":{"voltage":{"l1":230.5},"current":{"l1":5.25},"active_power":{"l1":1200.5,"total":1200.5},"power_factor":0.98,"frequency":50.0,"energy_import":1250.75,"energy_export":0.0}}
