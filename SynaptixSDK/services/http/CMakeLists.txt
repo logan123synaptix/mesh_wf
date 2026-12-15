@@ -2,7 +2,7 @@
 # w6x_net.c is already built by the st67w611 facade; only its headers are needed here.
 set(ST67_VENDOR_DRV "${ST67W611_VENDOR_DIR}/Middlewares/ST/ST67W6X_Network_Driver")
 
-add_library(sx_http STATIC sx_http.c)
+add_library(sx_http STATIC sx_http.c sx_sockprobe.c)   # sx_sockprobe.c: TEMPORARY test aid (branch test/socket_probe)
 target_include_directories(sx_http PUBLIC ${CMAKE_CURRENT_LIST_DIR})
 target_include_directories(sx_http PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/../../libs/st67w611/inc

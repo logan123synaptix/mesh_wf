@@ -33,6 +33,13 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "app.h"
+
+/* TEMPORARY socket probe (branch test/socket_probe): see services/http/sx_sockprobe.h */
+#include "sx_sockprobe.h"
+#if SPLC_SOCKPROBE
+#include "splc_wifi_port.h"
+#include "st67_mqtt.h"
+#endif
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -125,6 +132,9 @@ int main(void)
   while (1)
   {
     app_run();
+#if SPLC_SOCKPROBE
+    sx_sockprobe_step(splc_wifi_port_has_ip(), st67_mqtt_is_connected());   /* after app_run(): the services run inside it */
+#endif
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
