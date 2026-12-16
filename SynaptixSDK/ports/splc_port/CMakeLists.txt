@@ -37,4 +37,5 @@ target_link_libraries(meshwf_splc_port PRIVATE
 )
 if(ST67W611_NON_OS)
     target_link_libraries(meshwf_splc_port PRIVATE sx_http)   # SPLC_HTTP_HOST
+    target_link_libraries(meshwf_splc_port PRIVATE sx_tcp)    # SPLC_TCP_HOST
 endif()

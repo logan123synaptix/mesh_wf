@@ -64,6 +64,7 @@
 #define SPLC_MQTT_ENABLE              1
 #define SPLC_MQTT_SUB_ENABLE          1
 #define SPLC_MQTT_TLS_CERT_ENABLE     1
+#define SPLC_TCP_ENABLE               1   /* TCP client blocks, host side in services/tcp */
 #define SPLC_MBM_ENABLE               1
 #define SPLC_MBW_ENABLE               1
 #define SPLC_REAL_ENABLE              1

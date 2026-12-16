@@ -9,6 +9,9 @@
 #if SPLC_HTTP_HOST
 #include "sx_http.h"          /* HTTP_CLIENT Outbound slots (non-OS) */
 #endif
+#if SPLC_TCP_HOST
+#include "sx_tcp.h"           /* TCP client blocks (non-OS) */
+#endif
 #if SPLC_MODBUS_TCP
 #include "st67_modbus_tcp.h"   /* Modbus TCP slave over the ST67 sockets (non-OS: st67_modbus_tcp_service) */
 #endif
@@ -279,6 +282,9 @@ static void host_service(void)
 #if SPLC_HTTP_HOST
         sx_http_service(HAL_GetTick(), splc_wifi_port_has_ip());
 #endif
+#if SPLC_TCP_HOST
+        sx_tcp_service(HAL_GetTick(), splc_wifi_port_has_ip());
+#endif
 #if SPLC_MODBUS_TCP
         st67_modbus_tcp_service(HAL_GetTick());   /* Modbus TCP slave state machine (never blocks long) */
 #endif
@@ -348,6 +354,9 @@ bool splc_host_init(void)
     sx_mqtt_init();      /* register the publish callback BEFORE the engine starts (plc_mqtt.h) */
 #if SPLC_HTTP_HOST
     sx_http_init();      /* registers the HTTP request function: capability bit 12 */
+#endif
+#if SPLC_TCP_HOST
+    sx_tcp_init();       /* registers the TCP send function: capability bit 17 */
 #endif
     boot_kick();
     plc_engine_init();   /* board_hw_init() runs inside: log UART, DI/DO, RS485 link */
