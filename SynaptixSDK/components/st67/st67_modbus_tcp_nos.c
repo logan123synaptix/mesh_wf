@@ -352,7 +352,7 @@ static void phase_release_stale(uint32_t now)
         s_next_try_ms = now;
         return;
     }
-    if (++s_stale_tries >= 12U) {              /* ~1 min of 5 s tries */
+    if (++s_stale_tries >= 3U) {               /* ~15 s of 5 s tries */
         s_stale_tries = 0U;
         log_warn(TAG, "listener still not released: the ST67 may need a reset");
         if (s_reset_module != NULL && s_reset_module("Modbus TCP listener stuck")) {
