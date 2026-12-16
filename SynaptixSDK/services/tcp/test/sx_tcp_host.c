@@ -1,9 +1,9 @@
 /* Host test of sx_tcp.c with a fake vendor socket API and a fake splc.
- * Run from SynaptixSDK/services/tcp/test (stubs are shared with the HTTP test):
+ * Run from SynaptixSDK/services/tcp/test (stubs in ./stub):
  *   : > /tmp/splcopts.h
  *   L=../../../libs/simple_plc
  *   gcc -std=gnu11 -Wall -Wextra -DSPLC_TCP_ENABLE=1 -DSPLC_MQTT_ENABLE=1 '-DSX_TCP_TICK()=test_tick()' \
- *       -include w6x_api.h -I/tmp -I../../http/test/stub -I.. -I$L/config -I$L/services/plc_tcp_client \
+ *       -include w6x_api.h -I/tmp -Istub -I.. -I$L/config -I$L/services/plc_tcp_client \
  *       ../sx_tcp.c sx_tcp_host.c -o /tmp/sx_tcp_host && /tmp/sx_tcp_host */
 #include <stdio.h>
 #include <string.h>
