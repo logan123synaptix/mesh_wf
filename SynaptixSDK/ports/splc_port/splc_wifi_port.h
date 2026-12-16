@@ -105,6 +105,10 @@ bool splc_wifi_port_relink(const char *why);
  * successful reset. Lets the MQTT supervisor see a hung module when there is no IP to ask through. */
 bool splc_wifi_port_module_unresponsive(void);
 
+/* ST67 task only (it runs the reset itself, blocking). Resets the ST67 unless one was tried less than
+ * SPLC_HOST_WIFI_MODULE_RESET_MIN_MS ago. true = the reset finished OK. */
+bool splc_wifi_port_reset_module(const char *why);
+
 /* Facade event hook (st67w611_config_t.event_cb). Vendor callback context: it only copies
  * a few values and wakes the ST67 task. Safe to call before splc_wifi_port_init(). */
 void splc_wifi_port_on_event(st67w611_event_t event, void *event_data);
@@ -124,6 +128,7 @@ static inline void     splc_wifi_port_loop_tick(void) {}
 static inline uint32_t splc_wifi_port_loop_age_ms(void) { return 0U; }
 static inline bool splc_wifi_port_relink(const char *why) { (void)why; return false; }
 static inline bool splc_wifi_port_module_unresponsive(void) { return false; }
+static inline bool splc_wifi_port_reset_module(const char *why) { (void)why; return false; }
 static inline void splc_wifi_port_on_event(st67w611_event_t event, void *event_data)
 { (void)event; (void)event_data; }
 

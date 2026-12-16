@@ -381,6 +381,9 @@ bool splc_host_init(void)
     {
         modbus_transport_t tcp_raw;
         modbus_transport_t tcp_tr;
+#if ST67_NON_OS
+        st67_modbus_tcp_set_reset_fn(splc_wifi_port_reset_module);   /* stuck listener -> reset the ST67 */
+#endif
         if (!st67_modbus_tcp_create(&tcp_raw, splc_wifi_port_has_ip)) {
             log_error(TAG, "Modbus TCP: create failed, TCP slave is off");
         } else if (!plc_secure_service_wrap(&tcp_raw, &tcp_tr)) {

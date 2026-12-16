@@ -985,6 +985,12 @@ bool splc_wifi_port_relink(const char *why)
     return true;
 }
 
+/* ST67 task only (non-OS: host_service). Same rules as the other module resets (MIN_MS, watchdog grace). */
+bool splc_wifi_port_reset_module(const char *why)
+{
+    return s_ready && module_reset_now(why);
+}
+
 bool splc_wifi_port_module_unresponsive(void)
 {
     return s_module_silent;

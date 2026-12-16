@@ -99,6 +99,7 @@ static int32_t               s_listener = -1;
 /* A listener whose Shutdown failed (Wi-Fi already down: AT+CIPSERVER=0 never reached the module). It must
  * be released before a new one is opened; W6X_Net_Close() cannot do it (acts on CONNECTED sockets only). */
 static int32_t               s_stale_ls = -1;
+static bool                (*s_reset_module)(const char *why);
 
 static int32_t               s_client = -1;            /* vendor socket handle, -1 = none */
 static uint8_t               s_link_id;                /* module link of the client (lowest bit at accept) */
@@ -354,6 +355,15 @@ static void phase_release_stale(uint32_t now)
     if (++s_stale_tries >= 12U) {              /* ~1 min of 5 s tries */
         s_stale_tries = 0U;
         log_warn(TAG, "listener still not released: the ST67 may need a reset");
+        if (s_reset_module != NULL && s_reset_module("Modbus TCP listener stuck")) {
+            /* The reset rebuilds the vendor socket table: every old handle is void, never touch it again. */
+            s_stale_ls = -1;
+            s_listener = -1;
+            s_client = -1;
+            s_fail_streak = 0U;
+            s_phase = PH_LINK_DOWN;            /* opened again once the module has rejoined */
+            return;
+        }
     }
     s_next_try_ms = now + STALE_RETRY_MS;
 }
@@ -637,6 +647,11 @@ void st67_modbus_tcp_service(uint32_t now_ms)
                   (unsigned)s_stat.dropped, (unsigned)s_stat.req, (unsigned)s_stat.rsp,
                   (unsigned)s_stat.no_rsp, (unsigned)s_stat.stale_data, (unsigned)s_max_call_ms);
     }
+}
+
+void st67_modbus_tcp_set_reset_fn(bool (*reset_module)(const char *why))
+{
+    s_reset_module = reset_module;
 }
 
 bool st67_modbus_tcp_create(modbus_transport_t *out, bool (*link_up)(void))

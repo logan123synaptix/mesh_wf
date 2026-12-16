@@ -99,6 +99,11 @@ extern "C" {
  * (splc_wifi_port_has_ip). Returns false (and logs) when a task or queue cannot be created. */
 bool st67_modbus_tcp_create(modbus_transport_t *out, bool (*link_up)(void));
 
+/* NON-OS only. Called (from st67_modbus_tcp_service) when the old listener could not be released for about
+ * 1 minute: the hook resets the ST67 and returns true when it did. false = not reset, asked again a minute
+ * later. Without a hook only the warning is logged. */
+void st67_modbus_tcp_set_reset_fn(bool (*reset_module)(const char *why));
+
 #if ST67_NON_OS
 /* NON-OS: one step of the Modbus TCP state machine. Call it from the host's service loop (not from a
  * pump step: it calls the vendor ST67 driver, which a step must not do) every pass, only while the ST67
